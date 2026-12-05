@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hydrogen: Zero-dependency AST & structural skeleton extractor CLI."""
+"""Context Diet: Zero-dependency AST & structural code context extractor CLI."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ SUPPORTED_EXTENSIONS: frozenset[str] = (
     PYTHON_EXTENSIONS | TS_JS_EXTENSIONS | RUST_EXTENSIONS
 )
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 DEFAULT_MAX_FILES = 150
 DEFAULT_MAX_TOKENS = 12000
 PARSER_VERSION = "5"
@@ -1876,23 +1876,13 @@ def score_file(
     return base_score + extra_boost
 
 
-@dataclass
-class _CandidateRecord:
-    """Compact extracted skeleton record held for ranking and budget emission."""
-
-    score: int
-    rel_path: str
-    block_text: str
-    raw_chars: int
-
-
 def _resolve_cache_path(target: Path, *, local_cache: bool) -> Path:
     """Return the JSON cache path in OS temp dir (default) or target root (--local-cache)."""
     if local_cache:
         base_dir = target.parent if target.is_file() else target
         return base_dir / LOCAL_CACHE_FILENAME
     repo_key = hashlib.sha256(target.resolve().as_posix().encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / "hydrogen_cache" / f"{repo_key}.json"
+    return Path(tempfile.gettempdir()) / "context_diet_cache" / f"{repo_key}.json"
 
 
 def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
@@ -3079,7 +3069,7 @@ def run_symbol_slice(
 
     if not all_matches:
         stderr.write(
-            f"[Hydrogen] Symbol '{symbol_query}' not found in '{display_root}'.\n"
+            f"[Context Diet] Symbol '{symbol_query}' not found in '{display_root}'.\n"
         )
         return 1
 
@@ -3106,7 +3096,7 @@ def run_symbol_slice(
         }
         stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     else:
-        stdout.write(f"# Hydrogen Symbol Slice: `{symbol_query}`\n")
+        stdout.write(f"# Context Diet Symbol Slice: `{symbol_query}`\n")
         for m in all_matches:
             stdout.write(
                 f"\n## `{m.rel_path}` (`L{m.start_line}-L{m.end_line}`)\n"
@@ -3318,11 +3308,11 @@ def _detect_git_changed_files(
             check=False,
         )
     except OSError:
-        err.write("[Hydrogen] Warning: git executable not available; ignoring --changed.\n")
+        err.write("[Context Diet] Warning: git executable not available; ignoring --changed.\n")
         return set()
 
     if top_proc.returncode != 0 or not top_proc.stdout.strip():
-        err.write("[Hydrogen] Warning: not inside a Git repository; ignoring --changed.\n")
+        err.write("[Context Diet] Warning: not inside a Git repository; ignoring --changed.\n")
         return set()
 
     repo_root = Path(top_proc.stdout.strip()).resolve()
@@ -3451,7 +3441,7 @@ def run_deps_analysis(
 
         if norm_target not in known_files:
             stderr.write(
-                f"[Hydrogen] Error: dependency target '{deps_arg}' not found in scanned files.\n"
+                f"[Context Diet] Error: dependency target '{deps_arg}' not found in scanned files.\n"
             )
             return 1
 
@@ -3471,7 +3461,7 @@ def run_deps_analysis(
             }
             stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         else:
-            stdout.write(f"# Hydrogen Dependency Graph: `{norm_target}`\n\n")
+            stdout.write(f"# Context Diet Dependency Graph: `{norm_target}`\n\n")
             stdout.write("## Direct Imports (`depends_on`)\n")
             if direct:
                 for dep in direct:
@@ -3513,7 +3503,7 @@ def run_deps_analysis(
         }
         stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     else:
-        stdout.write(f"# Hydrogen Dependency Graph: `{display_root}`\n")
+        stdout.write(f"# Context Diet Dependency Graph: `{display_root}`\n")
         if not file_entries:
             stdout.write("\n*(No local project imports detected.)*\n")
         for entry in file_entries:
@@ -3552,11 +3542,11 @@ def run_extraction(
     stderr = err if err is not None else sys.stderr
 
     if output_format not in VALID_FORMATS:
-        stderr.write(f"[Hydrogen] Error: unsupported format '{output_format}'.\n")
+        stderr.write(f"[Context Diet] Error: unsupported format '{output_format}'.\n")
         return 0, 0, 0
 
     if not target.exists():
-        stderr.write(f"[Hydrogen] Path not found: {target.as_posix()}\n")
+        stderr.write(f"[Context Diet] Path not found: {target.as_posix()}\n")
         return 0, 0, 0
 
     display_root = target.as_posix() if target.as_posix() != "." else "."
@@ -3710,9 +3700,9 @@ def run_extraction(
             diet_chars += len(text)
 
         header = (
-            f"# Hydrogen Tree: `{display_root}`\n\n"
+            f"# Context Diet Tree: `{display_root}`\n\n"
             if output_format == "tree"
-            else f"# Hydrogen Skeleton: `{display_root}`\n"
+            else f"# Context Diet Skeleton: `{display_root}`\n"
         )
         emit(header)
         non_empty_emitted = 0
@@ -3754,7 +3744,7 @@ def run_extraction(
             else 0.0
         )
         stderr.write(
-            f"[Hydrogen] Files: {emitted_files} | "
+            f"[Context Diet] Files: {emitted_files} | "
             f"Raw tokens: {raw_tokens} | "
             f"Diet tokens: {diet_tokens} | "
             f"Saved: {saved_pct:.1f}% | "
@@ -3765,10 +3755,10 @@ def run_extraction(
 
 
 def build_parser(*, prog: str = "extract_skeleton.py") -> argparse.ArgumentParser:
-    """Create the CLI argument parser for Hydrogen."""
+    """Create the CLI argument parser for Context Diet."""
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Hydrogen: zero-dependency AST & structural skeleton extractor.",
+        description="Context Diet: zero-dependency AST & structural code context extractor.",
     )
     parser.add_argument(
         "path",
@@ -3814,7 +3804,7 @@ def build_parser(*, prog: str = "extract_skeleton.py") -> argparse.ArgumentParse
     parser.add_argument(
         "--local-cache",
         action="store_true",
-        help="Store incremental cache at <target>/.hydrogen_cache.json instead of OS temp dir.",
+        help="Store incremental cache inside the target directory instead of OS temp dir.",
     )
     parser.add_argument(
         "--no-cache",
@@ -3847,7 +3837,7 @@ def build_parser(*, prog: str = "extract_skeleton.py") -> argparse.ArgumentParse
     parser.add_argument(
         "--version",
         action="version",
-        version=f"hydrogen {VERSION}",
+        version=f"context-diet {VERSION}",
     )
     return parser
 
@@ -3858,7 +3848,7 @@ def main(argv: list[str] | None = None, *, prog: str = "extract_skeleton.py") ->
     args = parser.parse_args(argv)
     target = Path(args.path)
     if not target.exists():
-        sys.stderr.write(f"[Hydrogen] Error: target '{target.as_posix()}' does not exist.\n")
+        sys.stderr.write(f"[Context Diet] Error: target '{target.as_posix()}' does not exist.\n")
         return 1
 
     allowed_extensions: frozenset[str] | None = None
@@ -3866,7 +3856,7 @@ def main(argv: list[str] | None = None, *, prog: str = "extract_skeleton.py") ->
         try:
             allowed_extensions = parse_lang_filter(args.lang)
         except ValueError as exc:
-            sys.stderr.write(f"[Hydrogen] Error: {exc}\n")
+            sys.stderr.write(f"[Context Diet] Error: {exc}\n")
             return 2
 
     if args.symbol is not None:

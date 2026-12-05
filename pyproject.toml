@@ -3,16 +3,27 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hydrogen-context-diet"
-version = "1.0.0"
-description = "Zero-dependency AST & structural skeleton extractor CLI and universal AI Agent Skill"
+name = "context-diet"
+version = "2.0.0"
+description = "Context Diet — Give AI coding agents the right code context, not the whole codebase."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
     { name = "Komiljon Roziyev", email = "kruziyev0@gmail.com" },
 ]
-keywords = ["ast", "llm", "context", "cli", "skeleton", "agent-skill", "python", "typescript", "rust"]
+keywords = [
+    "ast",
+    "context-engineering",
+    "ai-agents",
+    "mcp",
+    "cli",
+    "skeleton",
+    "agent-skills",
+    "python",
+    "typescript",
+    "rust",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
@@ -28,18 +39,22 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+mcp = ["mcp>=1.0.0"]
+
 [project.urls]
 Homepage = "https://github.com/rozievkomiljon/context-diet"
 Repository = "https://github.com/rozievkomiljon/context-diet"
 Issues = "https://github.com/rozievkomiljon/context-diet/issues"
 
 [project.scripts]
+context-diet = "context_diet.adapters.cli:main"
 hydrogen = "hydrogen.cli:main"
-context-diet = "hydrogen.cli:main"
 
 [tool.setuptools]
-packages = ["hydrogen", "hydrogen._vendor"]
+packages = ["context_diet", "context_diet.adapters", "context_diet._vendor", "hydrogen"]
 
 [tool.setuptools.package-dir]
+context_diet = "src/context_diet"
+"context_diet._vendor" = "scripts"
 hydrogen = "src/hydrogen"
-"hydrogen._vendor" = "scripts"

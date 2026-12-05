@@ -1,4 +1,4 @@
-name: Hydrogen CI
+name: Context Diet CI
 
 on:
   push:
@@ -38,11 +38,11 @@ jobs:
 
       - name: Module entrypoint version check (Linux/macOS)
         if: runner.os != 'Windows'
-        run: PYTHONPATH=src python -m hydrogen --version
+        run: PYTHONPATH=src python -m context_diet --version
 
       - name: Module entrypoint version check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:PYTHONPATH = "src"
-          python -m hydrogen --version
+          python -m context_diet --version

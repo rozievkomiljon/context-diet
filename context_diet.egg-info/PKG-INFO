@@ -1,0 +1,94 @@
+Metadata-Version: 2.4
+Name: context-diet
+Version: 2.0.0
+Summary: Context Diet — Give AI coding agents the right code context, not the whole codebase.
+Author-email: Komiljon Roziyev <kruziyev0@gmail.com>
+License: MIT License
+        
+        Copyright (c) 2026 Komiljon Roziyev
+        
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+        
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+        
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        
+Project-URL: Homepage, https://github.com/rozievkomiljon/context-diet
+Project-URL: Repository, https://github.com/rozievkomiljon/context-diet
+Project-URL: Issues, https://github.com/rozievkomiljon/context-diet/issues
+Keywords: ast,context-engineering,ai-agents,mcp,cli,skeleton,agent-skills,python,typescript,rust
+Classifier: Development Status :: 5 - Production/Stable
+Classifier: Intended Audience :: Developers
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Operating System :: OS Independent
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Programming Language :: Python :: 3.13
+Classifier: Topic :: Software Development :: Code Generators
+Classifier: Topic :: Software Development :: Documentation
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Provides-Extra: mcp
+Requires-Dist: mcp>=1.0.0; extra == "mcp"
+Dynamic: license-file
+
+# Context Diet (`context-diet`)
+
+> **Context Diet** — Give AI coding agents the right code context, not the whole codebase.
+
+Repository: [https://github.com/rozievkomiljon/context-diet](https://github.com/rozievkomiljon/context-diet) · License: MIT
+
+---
+
+## Overview
+
+**Context Diet** is a local-first, deterministic, zero-core-dependency AST and structural code context extractor CLI and Agent Skill (`SKILL.md`). It extracts Python, TypeScript/JavaScript, and Rust code structures, dependency blast-radius graphs, surgical symbol slices, and Git-changed context so AI coding agents inspect only what matters.
+
+## Installation
+
+### Global CLI Install (`context-diet`)
+
+```bash
+uv tool install git+https://github.com/rozievkomiljon/context-diet.git
+# or
+pipx install git+https://github.com/rozievkomiljon/context-diet.git
+```
+
+### AI Agent Skill Install (Zero Installation Required)
+
+- **Google Antigravity**: `git clone https://github.com/rozievkomiljon/context-diet.git .agent/skills/context-diet`
+- **Claude Code**: `git clone https://github.com/rozievkomiljon/context-diet.git ~/.claude/skills/context-diet`
+- **Standalone script**: `python3 scripts/extract_skeleton.py . --stats`
+
+> **Backward Compatibility Notice**: The legacy `hydrogen` CLI command and `hydrogen` Python package remain available as a deprecated compatibility alias forwarding to `context-diet`.
+
+## Quick CLI Examples
+
+```bash
+context-diet . --format tree --stats
+context-diet . --focus auth,billing --max-tokens 6000 --stats
+context-diet . --symbol score_file
+context-diet . --deps src/context_diet/adapters/cli.py
+context-diet . --changed --stats
+```
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
