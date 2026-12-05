@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import json
 import os
 import re
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 IGNORED_DIRS: frozenset[str] = frozenset({
     ".git",
@@ -48,6 +51,9 @@ SUPPORTED_EXTENSIONS: frozenset[str] = (
 
 DEFAULT_MAX_FILES = 150
 DEFAULT_MAX_TOKENS = 12000
+PARSER_VERSION = "4"
+LOCAL_CACHE_FILENAME = ".hydrogen_cache.json"
+VALID_FORMATS: frozenset[str] = frozenset({"markdown", "json", "tree"})
 
 _HIGH_PRIORITY_TAGS: frozenset[str] = frozenset({
     "[Django Models]",
@@ -1876,22 +1882,75 @@ class _CandidateRecord:
     raw_chars: int
 
 
-def _extract_file_skeleton(
-    file_path: Path,
-    rel_path: str = "",
-) -> tuple[str, int, str | None, list[str]]:
-    """Read a single file and extract its structural skeleton and framework tags.
+def _resolve_cache_path(target: Path, *, local_cache: bool) -> Path:
+    """Return the JSON cache path in OS temp dir (default) or target root (--local-cache)."""
+    if local_cache:
+        base_dir = target.parent if target.is_file() else target
+        return base_dir / LOCAL_CACHE_FILENAME
+    repo_key = hashlib.sha256(target.resolve().as_posix().encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / "hydrogen_cache" / f"{repo_key}.json"
 
-    Returns (skeleton_text, raw_char_count, error_comment, tags).
-    """
+
+def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
+    """Load cache entries if cache exists and matches PARSER_VERSION."""
+    if not cache_path.is_file():
+        return {}
     try:
-        source = file_path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError) as exc:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != PARSER_VERSION:
+        return {}
+    entries = data.get("entries")
+    return entries if isinstance(entries, dict) else {}
+
+
+def _save_cache_atomic(cache_path: Path, entries: dict[str, dict[str, Any]]) -> None:
+    """Atomically write cache JSON via sibling temp file and os.replace."""
+    tmp_path: str | None = None
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{cache_path.name}.",
+            suffix=".tmp",
+            dir=str(cache_path.parent),
+        )
+        payload = {"version": PARSER_VERSION, "entries": entries}
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"), ensure_ascii=False)
+            fh.flush()
+        os.replace(tmp_path, cache_path)
+        tmp_path = None
+    except (OSError, TypeError, ValueError):
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _hash_file_sha256(file_path: Path) -> str:
+    """Stream file bytes in chunks and return SHA-256 hex digest."""
+    digest = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        while chunk := fh.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _parse_source_bytes(
+    raw_bytes: bytes,
+    ext: str,
+    rel_path: str,
+    file_path: Path,
+) -> tuple[str, int, str | None, list[str]]:
+    """Decode UTF-8 source bytes and dispatch to the language skeleton extractor."""
+    try:
+        source = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
         return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->", []
 
     raw_chars = len(source)
-    ext = file_path.suffix.lower()
-
     if ext in PYTHON_EXTENSIONS:
         try:
             skeleton, tags = extract_python_skeleton_with_tags(source)
@@ -1913,6 +1972,92 @@ def _extract_file_skeleton(
     return "", raw_chars, None, []
 
 
+def _extract_file_with_cache(
+    file_path: Path,
+    rel_path: str,
+    cache_entries: dict[str, dict[str, Any]],
+    *,
+    use_cache: bool,
+) -> tuple[str, int, str | None, list[str], bool, bool]:
+    """Extract skeleton using incremental metadata + SHA-256 cache.
+
+    Returns (skeleton, raw_chars, error_comment, tags, cache_hit, cache_dirty).
+    """
+    ext = file_path.suffix.lower()
+    if not use_cache:
+        try:
+            raw_bytes = file_path.read_bytes()
+        except OSError as exc:
+            return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->", [], False, False
+        skeleton, raw_chars, err_comment, tags = _parse_source_bytes(
+            raw_bytes, ext, rel_path, file_path
+        )
+        return skeleton, raw_chars, err_comment, tags, False, False
+
+    try:
+        st = file_path.stat()
+        mtime_ns = st.st_mtime_ns
+        raw_size = st.st_size
+    except OSError as exc:
+        return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->", [], False, False
+
+    cached = cache_entries.get(rel_path)
+    if isinstance(cached, dict) and cached.get("raw_size") == raw_size:
+        cached_lines = cached.get("skeleton_lines")
+        cached_tags = cached.get("tags")
+        if isinstance(cached_lines, list) and isinstance(cached_tags, list):
+            if cached.get("mtime_ns") == mtime_ns:
+                skeleton = "\n".join(str(x) for x in cached_lines)
+                raw_chars = int(cached.get("raw_chars", raw_size))
+                err_comment = cached.get("error_comment")
+                return skeleton, raw_chars, err_comment, [str(t) for t in cached_tags], True, False
+
+            try:
+                file_hash = _hash_file_sha256(file_path)
+            except OSError:
+                file_hash = ""
+            if file_hash and file_hash == cached.get("sha256"):
+                cached["mtime_ns"] = mtime_ns
+                skeleton = "\n".join(str(x) for x in cached_lines)
+                raw_chars = int(cached.get("raw_chars", raw_size))
+                err_comment = cached.get("error_comment")
+                return skeleton, raw_chars, err_comment, [str(t) for t in cached_tags], True, True
+
+    try:
+        raw_bytes = file_path.read_bytes()
+    except OSError as exc:
+        return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->", [], False, False
+
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    skeleton, raw_chars, err_comment, tags = _parse_source_bytes(
+        raw_bytes, ext, rel_path, file_path
+    )
+    cache_entries[rel_path] = {
+        "skeleton_lines": skeleton.split("\n") if skeleton else [],
+        "tags": tags,
+        "raw_size": raw_size,
+        "raw_chars": raw_chars,
+        "mtime_ns": mtime_ns,
+        "sha256": sha256,
+        "error_comment": err_comment,
+    }
+    return skeleton, raw_chars, err_comment, tags, False, True
+
+
+@dataclass
+class _CandidateRecord:
+    """Compact extracted skeleton record held for ranking and budget emission."""
+
+    score: int
+    rel_path: str
+    lang: str
+    tags: tuple[str, ...]
+    skeleton: str
+    error_comment: str | None
+    block_text: str
+    raw_chars: int
+
+
 def _iter_source_files(
     root: Path,
     allowed_extensions: frozenset[str] | None = None,
@@ -1924,7 +2069,7 @@ def _iter_source_files(
         allowed_extensions if allowed_extensions is not None else SUPPORTED_EXTENSIONS
     )
     if root.is_file():
-        if root.suffix.lower() in active_exts:
+        if root.name != LOCAL_CACHE_FILENAME and root.suffix.lower() in active_exts:
             yield root, root.name
         return
 
@@ -1948,6 +2093,8 @@ def _iter_source_files(
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
+            if fname == LOCAL_CACHE_FILENAME:
+                continue
             fpath = dirpath / fname
             if fpath.suffix.lower() not in active_exts:
                 continue
@@ -1987,6 +2134,197 @@ def _format_omitted_footer(
     return "".join(lines)
 
 
+def _summarize_tree_symbols(skeleton: str, lang: str) -> list[str]:
+    """Extract concise 1-line symbol summaries for --format tree."""
+    symbols: list[str] = []
+    for raw_line in skeleton.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if lang == "python":
+            if line.startswith(("class ", "def ", "async def ")):
+                sig = line
+                if sig.endswith(": ..."):
+                    sig = sig[:-5]
+                elif sig.endswith(":"):
+                    sig = sig[:-1]
+                symbols.append(sig)
+            elif line.startswith("urlpatterns"):
+                symbols.append("urlpatterns")
+            elif not raw_line.startswith(" ") and "=" in line and not line.startswith(("@", '"', "'")):
+                lhs = line.split("=", 1)[0].strip()
+                if lhs:
+                    symbols.append(lhs)
+        elif lang in ("ts", "tsx", "js", "jsx"):
+            if line.startswith("export "):
+                head = line
+                for sep in ("{", "=>", ";"):
+                    if sep in head:
+                        idx = head.find(sep)
+                        if sep == "=>":
+                            head = head[: idx + 2]
+                        else:
+                            head = head[:idx]
+                        break
+                symbols.append(" ".join(head.split()))
+        elif lang == "rust":
+            if line.startswith((
+                "pub struct ",
+                "struct ",
+                "pub enum ",
+                "enum ",
+                "pub trait ",
+                "trait ",
+                "impl",
+                "pub fn ",
+                "pub async fn ",
+                "fn ",
+                "async fn ",
+                "pub type ",
+                "pub const ",
+                "pub static ",
+            )):
+                head = line
+                for sep in ("{", ";"):
+                    if sep in head:
+                        head = head[: head.find(sep)]
+                        break
+                symbols.append(" ".join(head.split()))
+
+    return symbols
+
+
+def _render_record_text(
+    rel_path: str,
+    lang: str,
+    tags: list[str],
+    skeleton: str,
+    error_comment: str | None,
+    *,
+    output_format: str,
+) -> str:
+    """Render a single file record for markdown or tree output."""
+    tag_suffix = (" " + " ".join(tags)) if tags else ""
+
+    if output_format == "tree":
+        if error_comment is not None:
+            return f"`{rel_path}`{tag_suffix} -> {error_comment}\n"
+        if skeleton.strip():
+            symbols = _summarize_tree_symbols(skeleton, lang)
+            summary = ", ".join(symbols) if symbols else skeleton.splitlines()[0].strip()
+            return f"`{rel_path}`{tag_suffix} -> {summary}\n"
+        if tags:
+            return f"`{rel_path}`{tag_suffix}\n"
+        return ""
+
+    if error_comment is not None:
+        return f"\n## `{rel_path}`{tag_suffix}\n{error_comment}\n"
+    if skeleton.strip():
+        return f"\n## `{rel_path}`{tag_suffix}\n```{lang}\n{skeleton}\n```\n"
+    if tags:
+        return f"\n## `{rel_path}`{tag_suffix}\n"
+    return ""
+
+
+def _emit_json_output(
+    stdout: TextIO,
+    *,
+    display_root: str,
+    records: list[_CandidateRecord],
+    max_file_omitted: list[tuple[int, str, Path]],
+    max_tokens: int,
+    cache_hits: int,
+    cache_misses: int,
+) -> tuple[int, int, int]:
+    """Serialize ranked records into valid JSON respecting --max-tokens."""
+    included_files: list[dict[str, Any]] = []
+    omitted_count = 0
+    omitted_tokens = 0
+    omitted_dirs: Counter[str] = Counter()
+    raw_chars = 0
+    emitted_files = 0
+    non_empty_emitted = 0
+
+    # Estimated overhead for outer JSON envelope
+    running_chars = 360
+
+    for rec in records:
+        content = rec.error_comment if rec.error_comment is not None else rec.skeleton
+        if not content.strip() and not rec.tags:
+            emitted_files += 1
+            raw_chars += rec.raw_chars
+            continue
+
+        file_obj: dict[str, Any] = {
+            "path": rec.rel_path,
+            "language": rec.lang,
+            "score": rec.score,
+            "tags": list(rec.tags),
+            "skeleton": content,
+        }
+        entry_len = len(json.dumps(file_obj, ensure_ascii=False)) + 8
+        projected_tokens = (running_chars + entry_len) // 4
+
+        if non_empty_emitted == 0 or projected_tokens <= max_tokens:
+            included_files.append(file_obj)
+            running_chars += entry_len
+            emitted_files += 1
+            non_empty_emitted += 1
+            raw_chars += rec.raw_chars
+        else:
+            omitted_count += 1
+            omitted_tokens += entry_len // 4
+            omitted_dirs[_subdir_bucket(rec.rel_path)] += 1
+
+    for _, rel_path, fpath in max_file_omitted:
+        omitted_count += 1
+        omitted_dirs[_subdir_bucket(rel_path)] += 1
+        try:
+            omitted_tokens += fpath.stat().st_size // 4
+        except OSError:
+            pass
+
+    top_dirs = [
+        {"directory": d, "files_count": cnt}
+        for d, cnt in sorted(omitted_dirs.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+
+    raw_tokens = raw_chars // 4
+    payload: dict[str, Any] = {
+        "meta": {
+            "root": display_root,
+            "format": "json",
+            "files_included": len(included_files),
+            "files_omitted": omitted_count,
+            "raw_tokens": raw_tokens,
+            "diet_tokens": 0,
+            "saved_pct": 0.0,
+            "cache_hits": cache_hits,
+            "cache_misses": cache_misses,
+        },
+        "files": included_files,
+        "omitted": {
+            "files_count": omitted_count,
+            "estimated_tokens": omitted_tokens,
+            "top_directories": top_dirs,
+        },
+    }
+
+    rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    diet_tokens = len(rendered) // 4
+    saved_pct = round(
+        ((raw_tokens - diet_tokens) / raw_tokens) * 100.0 if raw_tokens > 0 else 0.0,
+        1,
+    )
+    payload["meta"]["diet_tokens"] = diet_tokens
+    payload["meta"]["saved_pct"] = saved_pct
+
+    final_json = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    stdout.write(final_json)
+    return emitted_files, raw_chars, len(final_json)
+
+
 def run_extraction(
     target: Path,
     *,
@@ -1994,24 +2332,38 @@ def run_extraction(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     focus_keywords: tuple[str, ...] = (),
     respect_gitignore: bool = True,
+    output_format: str = "markdown",
+    use_cache: bool = True,
+    local_cache: bool = False,
     out: TextIO | None = None,
     err: TextIO | None = None,
     show_stats: bool = False,
     allowed_extensions: frozenset[str] | None = None,
 ) -> tuple[int, int, int]:
-    """Rank, budget, and stream skeleton extraction for target path.
+    """Rank, cache, budget, and emit skeleton extraction for target path.
 
     Returns (emitted_file_count, emitted_raw_chars, diet_chars).
     """
     stdout = out if out is not None else sys.stdout
     stderr = err if err is not None else sys.stderr
 
+    if output_format not in VALID_FORMATS:
+        stderr.write(f"[Hydrogen] Error: unsupported format '{output_format}'.\n")
+        return 0, 0, 0
+
     if not target.exists():
         stderr.write(f"[Hydrogen] Path not found: {target.as_posix()}\n")
         return 0, 0, 0
 
     display_root = target.as_posix() if target.as_posix() != "." else "."
-    header = f"# Hydrogen Skeleton: `{display_root}`\n"
+
+    cache_path = _resolve_cache_path(target, local_cache=local_cache)
+    cache_entries: dict[str, dict[str, Any]] = (
+        _load_cache(cache_path) if use_cache else {}
+    )
+    cache_hits = 0
+    cache_misses = 0
+    cache_dirty = False
 
     # Stage 1: Collect candidate paths (lightweight strings only) and pre-rank by path.
     discovered: list[tuple[int, str, Path]] = []
@@ -2028,80 +2380,111 @@ def run_extraction(
     selected_paths = discovered[:max_files]
     max_file_omitted = discovered[max_files:]
 
-    # Stage 2: Extract skeletons one file at a time without retaining raw file bodies.
+    # Stage 2: Extract skeletons one file at a time (or load from incremental cache).
     records: list[_CandidateRecord] = []
     for _, rel_path, fpath in selected_paths:
         lang = LANG_BY_EXT.get(fpath.suffix.lower(), "")
-        skeleton, file_raw_chars, error_comment, tags = _extract_file_skeleton(
-            fpath,
-            rel_path,
+        skeleton, file_raw_chars, error_comment, tags, hit, dirty = (
+            _extract_file_with_cache(
+                fpath,
+                rel_path,
+                cache_entries,
+                use_cache=use_cache,
+            )
         )
-        tag_suffix = (" " + " ".join(tags)) if tags else ""
-
-        if error_comment is not None:
-            block_text = f"\n## `{rel_path}`{tag_suffix}\n{error_comment}\n"
-        elif skeleton.strip():
-            block_text = f"\n## `{rel_path}`{tag_suffix}\n```{lang}\n{skeleton}\n```\n"
-        elif tags:
-            block_text = f"\n## `{rel_path}`{tag_suffix}\n"
+        if hit:
+            cache_hits += 1
         else:
-            block_text = ""
+            cache_misses += 1
+        if dirty:
+            cache_dirty = True
 
+        block_text = _render_record_text(
+            rel_path,
+            lang,
+            tags,
+            skeleton,
+            error_comment,
+            output_format=output_format,
+        )
         final_score = score_file(rel_path, tags, skeleton, focus_keywords)
         records.append(
             _CandidateRecord(
                 score=final_score,
                 rel_path=rel_path,
+                lang=lang,
+                tags=tuple(tags),
+                skeleton=skeleton,
+                error_comment=error_comment,
                 block_text=block_text,
                 raw_chars=file_raw_chars,
             )
         )
 
+    if use_cache and cache_dirty:
+        _save_cache_atomic(cache_path, cache_entries)
+
     records.sort(key=lambda rec: (-rec.score, rec.rel_path))
 
-    # Stage 3: Enforce --max-tokens budget (always emit at least top-1 non-empty block).
-    diet_chars = 0
-    raw_chars = 0
-    emitted_files = 0
-    omitted_count = 0
-    omitted_tokens = 0
-    omitted_dirs: Counter[str] = Counter()
+    # Stage 3: Format and enforce --max-tokens budget.
+    if output_format == "json":
+        emitted_files, raw_chars, diet_chars = _emit_json_output(
+            stdout,
+            display_root=display_root,
+            records=records,
+            max_file_omitted=max_file_omitted,
+            max_tokens=max_tokens,
+            cache_hits=cache_hits,
+            cache_misses=cache_misses,
+        )
+    else:
+        diet_chars = 0
+        raw_chars = 0
+        emitted_files = 0
+        omitted_count = 0
+        omitted_tokens = 0
+        omitted_dirs: Counter[str] = Counter()
 
-    def emit(text: str) -> None:
-        nonlocal diet_chars
-        stdout.write(text)
-        diet_chars += len(text)
+        def emit(text: str) -> None:
+            nonlocal diet_chars
+            stdout.write(text)
+            diet_chars += len(text)
 
-    emit(header)
-    non_empty_emitted = 0
+        header = (
+            f"# Hydrogen Tree: `{display_root}`\n\n"
+            if output_format == "tree"
+            else f"# Hydrogen Skeleton: `{display_root}`\n"
+        )
+        emit(header)
+        non_empty_emitted = 0
 
-    for rec in records:
-        if not rec.block_text:
-            emitted_files += 1
-            raw_chars += rec.raw_chars
-            continue
+        for rec in records:
+            if not rec.block_text:
+                emitted_files += 1
+                raw_chars += rec.raw_chars
+                continue
 
-        projected_tokens = (diet_chars + len(rec.block_text)) // 4
-        if non_empty_emitted == 0 or projected_tokens <= max_tokens:
-            emit(rec.block_text)
-            emitted_files += 1
-            non_empty_emitted += 1
-            raw_chars += rec.raw_chars
-        else:
+            projected_tokens = (diet_chars + len(rec.block_text)) // 4
+            if non_empty_emitted == 0 or projected_tokens <= max_tokens:
+                emit(rec.block_text)
+                emitted_files += 1
+                non_empty_emitted += 1
+                raw_chars += rec.raw_chars
+            else:
+                omitted_count += 1
+                omitted_tokens += len(rec.block_text) // 4
+                omitted_dirs[_subdir_bucket(rec.rel_path)] += 1
+
+        for _, rel_path, fpath in max_file_omitted:
             omitted_count += 1
-            omitted_tokens += len(rec.block_text) // 4
-            omitted_dirs[_subdir_bucket(rec.rel_path)] += 1
+            omitted_dirs[_subdir_bucket(rel_path)] += 1
+            try:
+                omitted_tokens += fpath.stat().st_size // 4
+            except OSError:
+                pass
 
-    for _, rel_path, fpath in max_file_omitted:
-        omitted_count += 1
-        omitted_dirs[_subdir_bucket(rel_path)] += 1
-        try:
-            omitted_tokens += fpath.stat().st_size // 4
-        except OSError:
-            pass
-
-    if omitted_count > 0:
-        emit(_format_omitted_footer(omitted_count, omitted_tokens, omitted_dirs))
+        if omitted_count > 0:
+            emit(_format_omitted_footer(omitted_count, omitted_tokens, omitted_dirs))
 
     if show_stats:
         raw_tokens = raw_chars // 4
@@ -2115,7 +2498,8 @@ def run_extraction(
             f"[Hydrogen] Files: {emitted_files} | "
             f"Raw tokens: {raw_tokens} | "
             f"Diet tokens: {diet_tokens} | "
-            f"Saved: {saved_pct:.1f}%\n"
+            f"Saved: {saved_pct:.1f}% | "
+            f"Cache: {cache_hits} hits, {cache_misses} misses\n"
         )
 
     return emitted_files, raw_chars, diet_chars
@@ -2132,6 +2516,12 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=".",
         help="Target file or directory to scan (default: '.').",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json", "tree"),
+        default="markdown",
+        help="Output format: markdown (default), json, or tree.",
     )
     parser.add_argument(
         "--max-files",
@@ -2163,9 +2553,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not exclude files matched by .gitignore rules.",
     )
     parser.add_argument(
+        "--local-cache",
+        action="store_true",
+        help="Store incremental cache at <target>/.hydrogen_cache.json instead of OS temp dir.",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass cache reads and writes and force a fresh parse.",
+    )
+    parser.add_argument(
         "--stats",
         action="store_true",
-        help="Print token compression statistics to stderr.",
+        help="Print token compression and cache statistics to stderr.",
     )
     return parser
 
@@ -2193,6 +2593,9 @@ def main(argv: list[str] | None = None) -> int:
         max_tokens=max(1, args.max_tokens),
         focus_keywords=parse_focus_keywords(args.focus),
         respect_gitignore=not args.no_gitignore,
+        output_format=args.format,
+        use_cache=not args.no_cache,
+        local_cache=args.local_cache,
         show_stats=args.stats,
         allowed_extensions=allowed_extensions,
     )

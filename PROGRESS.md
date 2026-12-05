@@ -4,28 +4,28 @@
 **Hydrogen** (`rozievkomiljon/context-diet`) — Python 3.10+ standart kutubxonasiga asoslangan, nol tashqi bog'liqlikka ega AST va strukturaviy skelet ajratuvchi CLI hamda universal AI Agent Skill (`SKILL.md`) tizimini yaratish.
 
 ## Bajarildi
-- **Phase 1 (`38d23be`)**:
-  - Git ombori (`main`), `.gitignore`, Python AST ajratuvchi, TS/JS leksik ajratuvchi, past xotira oqimi, xato izolyatsiyasi, `--max-files` / `--stats`, `SKILL.md`, `README.md` va `tests/test_phase1_core.py` yakunlandi.
-- **Phase 2 (`40ecaba`)**:
-  - Rust (`.rs`) skelet ajratuvchi, Django/DRF/FastAPI/Next.js/Tauri framework teglari, Django `urlpatterns` ajratuvchisi, `--lang` CLI filtri va `tests/test_phase2_frameworks.py` yakunlandi.
-- **Phase 3 (Smart Ranking, `.gitignore` Support, and Token Budget Enforcement)**:
-  - **`.gitignore` parser (`GitIgnoreMatcher`)**: ildiz va ichki kataloglardagi `.gitignore` fayllarini yuklaydi; `#` izohlari, bo'sh qatorlar, `/` katalog qoidalari, `*.log` / `**` wildcards, `/root_only` bog'langan qoidalar va `!` inkor qoidalarini qo'llab-quvvatlaydi; `--no-gitignore` bayrog'i qo'shildi.
-  - **Arxitekturaviy muhimlik reytingi (`score_file`)**:
-    - Tier 1 (`300`): modellar, sxemalar, serializerlar, URL/API marshrutlari, kirish nuqtalari (`main.*`, `manage.py`, `lib.rs`) va konfiguratsiya (`settings.*`, `config.*`).
-    - Tier 2 (`200–220`): servislar, viewlar, kontrollerlar, middleware, hooklar, storelar, sahifa/layoutlar.
-    - Tier 3 (`80–100`): testlar (`test_*.py`, `*.spec.ts`, `*.test.tsx`), fixturelar, seedlar, skriptlar.
-    - Bir xil ballar `rel_path` bo'yicha deterministik tartiblanadi.
-  - **Token byudjeti va fokus (`--max-tokens`, `--focus`)**:
-    - `--max-tokens` (standart `12000`, `len(text) // 4`): kamida top-1 fayl chiqarilishini kafolatlaydi; byudjet yoki `--max-files` sabab tushib qolgan fayllar soni, taxminiy tokenlari va asosiy kataloglari `stdout` oxirida ixcham xulosa sifatida ko'rsatiladi.
-    - `--focus <keywords>`: yo'l, framework tegi yoki ajratilgan simbollarda uchragan kalit so'zlarga `+1000` ustuvorlik beradi.
-  - `SKILL.md`, `README.md` va `tests/test_phase3_budget.py` qo'shildi.
+- **Phase 1 (`38d23be`)**: Python AST va TS/JS leksik skaner, xato izolyatsiyasi, `--max-files`, `--stats`, `tests/test_phase1_core.py`.
+- **Phase 2 (`40ecaba`)**: Rust (`.rs`) skaner, Django/DRF/FastAPI/Next.js/Tauri framework teglari, Django `urlpatterns`, `--lang`, `tests/test_phase2_frameworks.py`.
+- **Phase 3 (`c827c12`)**: `.gitignore` parseri (`--no-gitignore`), arxitekturaviy reyting (`score_file`), `--focus`, `--max-tokens` byudjetlash va tushib qolgan fayllar xulosasi, `tests/test_phase3_budget.py`.
+- **Phase 4 (Incremental Hash Caching and Multi-Format Output)**:
+  - **Inkremental kesh dvigateli**:
+    - Har bir fayl uchun `skeleton_lines`, `tags`, `raw_size`, `raw_chars`, `mtime_ns`, `sha256` va `error_comment` JSON keshda saqlanadi (`PARSER_VERSION = "4"`).
+    - Standart holatda OS vaqtinchalik katalogida (`<temp>/hydrogen_cache/<repo_hash>.json`) saqlanadi — maqsadli omborni ifloslantirmaydi.
+    - `--local-cache` (`<target>/.hydrogen_cache.json`, skanerdan avtomatik chiqarib tashlanadi) va `--no-cache` bayroqlari qo'shildi.
+    - `(mtime_ns, raw_size)` mos kelsa tezkor hit; `mtime_ns` o'zgarib `raw_size` teng bo'lsa `sha256` tekshiruvi; `os.replace` orqali atomik yozish va read-only FS xatolaridan himoya.
+    - `--stats` chiqishiga `Cache: X hits, Y misses` qo'shildi.
+  - **Ko'p formatli chiqish (`--format markdown|json|tree`)**:
+    - `markdown`: standart kod bloklari + tushib qolgan fayllar xulosasi.
+    - `json`: `--max-tokens` byudjetiga rioya qiluvchi haqiqiy JSON (`meta`, `files`, `omitted`).
+    - `tree`: yirik monorepolar uchun har bir faylga bitta ixcham qatorli simbol xulosasi (`path [Tags] -> ...`).
+  - `SKILL.md`, `README.md` va `tests/test_phase4_cache_formats.py` qo'shildi.
 
 ## Jarayonda
-- Phase 1–3 testlarini to'liq ishga tushirish va `origin main` ga push qilish.
+- Phase 1–4 barcha testlarini ishga tushirish va `origin main` ga push qilish.
 
 ## Keyingi qadamlar
-- Zarurat bo'lsa Phase 4 uchun Go/SQL qo'llab-quvvatlovi yoki `.hydrogen_cache.json` inkremental kesh mexanizmini ko'rib chiqish.
+- Yangi tillar (Go, SQL) yoki IDE integratsiya qo'llanmalarini kerak bo'lganda kengaytirish.
 
 ## Muhim qarorlar
-- Kam xotira sarfi uchun ikki bosqichli yondashuv tanlandi: avval faqat yo'llar (`rel_path`) yig'ilib dastlabki reyting qilinadi, so'ngra fayllar birma-bir o'qilib to'liq fayl matni darhol xotiradan bo'shatiladi va faqat ixcham skelet yozuvlari (`_CandidateRecord`) yakuniy reyting hamda `--max-tokens` byudjetlash uchun saqlanadi.
-- `.gitignore` tizimida `*` belgisi `/` ni kesib o'tmasligi uchun Python `fnmatch` o'rniga aniq glob-to-regex kompilyatori (`_compile_gitignore_regex`) yozildi.
+- Windows va POSIX tizimlarida atomik kesh yozish uchun kesh faylining o'z katalogida `tempfile.mkstemp` bilan vaqtinchalik fayl ochilib `os.replace` ishlatildi.
+- `--format json` rejimida JSON tuzilmasi hech qachon o'rtadan kesilmasligi uchun fayllar token byudjeti asosida qo'shilib, yakuniy `diet_tokens` va `saved_pct` qiymatlari aniq hisoblab qayta yozildi.
