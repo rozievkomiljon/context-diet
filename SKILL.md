@@ -1,47 +1,56 @@
 ---
 name: context-diet
-description: Zero-dependency AST, dependency graph, and structural context extractor for Python, TypeScript, JavaScript, and Rust. Run before reading full source files to give AI agents the right code context instead of the whole codebase.
+description: Local-first AST, dependency graph, and task-aware context intelligence for Python, TypeScript, JavaScript, and Rust. Run before reading full source files to give AI coding agents the right code context instead of the whole codebase.
 ---
 
-# Context Diet — Structural Context Intelligence Skill
+# Context Diet — Agent Skill Guide
 
-Run **Context Diet** before opening or reading multiple full source files. Works standalone via `scripts/extract_skeleton.py` (Python 3.10+ stdlib only) or via the `context-diet` CLI.
+Use **Context Diet** before reading multiple full source files. It runs completely locally with zero core dependencies (`scripts/extract_skeleton.py` or `context-diet` CLI) and optionally exposes an MCP stdio server (`context-diet-mcp`).
 
-## Agent Decision Rules
+## Installation
 
-1. **Large or unfamiliar repo -> start with `--format tree`**:
+- **Project Skill (zero dependencies)**:
+  ```bash
+  git clone https://github.com/rozievkomiljon/context-diet.git .agent/skills/context-diet
+  ```
+- **Global CLI (`context-diet`)**:
+  ```bash
+  uv tool install git+https://github.com/rozievkomiljon/context-diet.git
+  # or with MCP support:
+  pip install "context-diet[mcp]"
+  ```
+
+## Recommended Task-Aware Workflows
+
+1. **Task-oriented discovery (preferred when you have a concrete user task)**:
+   ```bash
+   python3 scripts/extract_skeleton.py . --task "Add password reset to Django app" --max-tokens 6000 --stats
+   ```
+   Use `--format json` when you want the versioned manifest explaining selection scores, signals, line ranges, and omissions.
+2. **Macro repository map (for large unfamiliar repos)**:
    ```bash
    python3 scripts/extract_skeleton.py . --format tree --stats
    ```
-   Emits a 1-line-per-file symbol map ranked by architectural importance (models/routes/configs first, services second, tests last).
-2. **Targeted domain exploration -> use `--focus <keywords>`**:
-   ```bash
-   python3 scripts/extract_skeleton.py . --focus auth,billing --format markdown --stats
-   ```
-   Boosts files matching `<keywords>` in path, framework tag, or symbols to the top within `--max-tokens` (default `12000`).
-3. **Surgical symbol inspection -> use `--symbol <name>`**:
+3. **Surgical symbol reading (`--symbol`) instead of reading whole files**:
    ```bash
    python3 scripts/extract_skeleton.py . --symbol TestSession.calculate_band
    ```
-   Slices the exact implementation and line range without reading the rest of the file.
-4. **Impact & Git-change analysis -> use `--deps` and `--changed`**:
+4. **Impact & Git-change analysis (`--deps` and `--changed`)**:
    ```bash
-   python3 scripts/extract_skeleton.py . --deps path/to/file.py
+   python3 scripts/extract_skeleton.py . --deps apps/exams/models.py
    python3 scripts/extract_skeleton.py . --changed --stats
    ```
-5. **Read full files ONLY for targeted edits**: Never read whole modules for discovery—read only the specific line ranges you need to modify after Context Diet locates them.
+5. **Read full files ONLY for targeted edits**: Inspect only the exact line ranges located by Context Diet.
 
-## Reference Flags
+## Safe Usage & Privacy Guarantees
 
-- `--format {markdown,json,tree}` (default `markdown`)
-- `--focus <kw1,kw2>`: Boost matching files to top priority
-- `--symbol <name>`: Slice complete implementation (`fn` or `Class.method`)
-- `--deps [file]`: Show local imports and transitive reverse dependencies (`imported_by`)
-- `--changed`: Boost Git-modified files and 1-hop reverse dependents
-- `--max-tokens <int>` (default `12000`): Hard estimated output token budget
-- `--max-files <int>` (default `150`): Cap files parsed per run
-- `--lang <py,ts,rs,...>`: Filter by language extension or alias
-- `--no-gitignore`: Include gitignored files
-- `--local-cache` / `--no-cache`: Control incremental `(mtime_ns, size, sha256)` cache
-- `--stats`: Print file count, estimated token metrics, and cache hits/misses to `stderr`
-- `--version`: Print installed Context Diet version
+- Respects `.gitignore`, skips symlinks escaping the repository root, skips binary/oversized files (`> 1 MB`), and excludes `.env*`, key, certificate, and credential files.
+- Incremental cache defaults to the OS temp directory so target repositories stay clean.
+- Token counts (`len(text) // 4`) are heuristic estimates, not exact model token counts.
+
+## Troubleshooting
+
+- **`Unknown language filter`**: Use supported aliases (`py`, `python`, `ts`, `tsx`, `typescript`, `js`, `jsx`, `javascript`, `rs`, `rust`).
+- **Missing symbol (`exit 1`)**: Check exact spelling or omit the class prefix (`--symbol method_name`) or run `--format tree` first.
+- **`not inside a Git repository`**: `--changed` falls back cleanly with a warning; omit `--changed` outside Git repos.
+- **MCP server missing `mcp`**: Install `pip install "context-diet[mcp]"` (the CLI and `scripts/extract_skeleton.py` always work without it).

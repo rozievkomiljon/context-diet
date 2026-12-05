@@ -49,6 +49,7 @@ Issues = "https://github.com/rozievkomiljon/context-diet/issues"
 
 [project.scripts]
 context-diet = "context_diet.adapters.cli:main"
+context-diet-mcp = "context_diet.adapters.mcp_server:main"
 hydrogen = "hydrogen.cli:main"
 
 [tool.setuptools]

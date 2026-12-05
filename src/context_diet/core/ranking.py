@@ -420,7 +420,7 @@ def expand_task_relationships(
             anchor = neighbor_to_anchor[rec.rel_path]
             sig = RankSignal(
                 "task_dependency_neighbor",
-                350,
+                120,
                 f"Connected via import graph to task-relevant `{anchor}`",
             )
             new_signals.append(sig)
@@ -434,7 +434,7 @@ def expand_task_relationships(
             if direct_hit:
                 sig = RankSignal(
                     "related_test",
-                    240,
+                    110,
                     f"Test directly imports task-relevant `{direct_hit[0]}`",
                 )
                 new_signals.append(sig)
@@ -442,7 +442,7 @@ def expand_task_relationships(
             elif stem_hit:
                 sig = RankSignal(
                     "related_test",
-                    180,
+                    90,
                     f"Test filename matches task module stem `{stem_hit[0]}`",
                 )
                 new_signals.append(sig)
