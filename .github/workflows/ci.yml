@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/context-diet-2-platform
   pull_request:
     branches:
       - main
@@ -27,22 +28,30 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run unit test suite
+      - name: Run unit, integration, and security tests
         run: python -m unittest discover -s tests -v
 
-      - name: CLI smoke check (tree)
-        run: python scripts/extract_skeleton.py . --format tree --stats
+      - name: Standalone CLI smoke checks
+        run: |
+          python scripts/extract_skeleton.py . --format tree --stats
+          python scripts/extract_skeleton.py . --format json --stats
+          python scripts/extract_skeleton.py . --task "Explain context pack ranking" --max-tokens 3000 --format json --manifest
 
-      - name: CLI smoke check (json)
-        run: python scripts/extract_skeleton.py . --format json --stats
+      - name: Benchmark and demo smoke checks
+        run: |
+          python benchmarks/run_benchmarks.py --json
+          python examples/demo.py
 
-      - name: Module entrypoint version check (Linux/macOS)
+      - name: Module entrypoint check (Linux/macOS)
         if: runner.os != 'Windows'
         run: PYTHONPATH=src python -m context_diet --version
 
-      - name: Module entrypoint version check (Windows)
+      - name: Module entrypoint check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:PYTHONPATH = "src"
           python -m context_diet --version
+
+      - name: Verify package wheel build
+        run: python -m pip wheel --no-deps --no-build-isolation -w dist_ci_check .

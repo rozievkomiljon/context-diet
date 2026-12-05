@@ -137,7 +137,7 @@ def render_record_text(
 
     reason_line = ""
     if include_task_notes and signals:
-        highlights = "; ".join(f"{s.name} ({s.delta:+d}: {s.detail})" for s in signals)
+        highlights = ", ".join(f"{s.name} ({s.delta:+d})" for s in signals)
         reason_line = f"> Signals: {highlights}\n"
 
     if error_comment is not None:
@@ -175,6 +175,7 @@ def _build_json_payload(
     non_empty_emitted = 0
 
     running_chars = 360
+    budget_exhausted = False
 
     for rec in records:
         content = rec.error_comment if rec.error_comment is not None else rec.skeleton
@@ -200,7 +201,7 @@ def _build_json_payload(
         projected_tokens = (running_chars + entry_len) // 4
         item_tokens = estimate_tokens(content)
 
-        if non_empty_emitted == 0 or projected_tokens <= max_tokens:
+        if not budget_exhausted and (non_empty_emitted == 0 or projected_tokens <= max_tokens):
             included_files.append(file_obj)
             selected_records.append(rec)
             running_chars += entry_len
@@ -226,6 +227,7 @@ def _build_json_payload(
                 )
             )
         else:
+            budget_exhausted = True
             omitted_count += 1
             omitted_tokens += entry_len // 4
             omitted_dirs[subdir_bucket(rec.rel_path)] += 1
@@ -560,6 +562,7 @@ def build_context_pack(
 
         append_chunk(header)
         non_empty_emitted = 0
+        budget_exhausted = False
 
         for rec in records:
             if not rec.block_text:
@@ -569,7 +572,7 @@ def build_context_pack(
 
             projected_tokens = (diet_chars + len(rec.block_text)) // 4
             item_tokens = estimate_tokens(rec.block_text)
-            if non_empty_emitted == 0 or projected_tokens <= max_tokens:
+            if not budget_exhausted and (non_empty_emitted == 0 or projected_tokens <= max_tokens):
                 append_chunk(rec.block_text)
                 emitted_files += 1
                 non_empty_emitted += 1
@@ -594,6 +597,7 @@ def build_context_pack(
                     )
                 )
             else:
+                budget_exhausted = True
                 omitted_count += 1
                 omitted_tokens += item_tokens
                 omitted_dirs[subdir_bucket(rec.rel_path)] += 1
