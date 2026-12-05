@@ -1,6 +1,6 @@
 # Hydrogen (`context-diet`)
 
-**Hydrogen** is a zero-dependency AST & structural skeleton extractor CLI and universal AI Agent Skill (`SKILL.md`). It distills Python, TypeScript, JavaScript, and Rust codebases into compact, framework-aware Markdown skeletons—stripping implementation bodies while preserving every class, struct, enum, trait, method, signature, type annotation, decorator, route mapping, and docstring summary.
+**Hydrogen** is a zero-dependency AST & structural skeleton extractor CLI and universal AI Agent Skill (`SKILL.md`). It distills Python, TypeScript, JavaScript, and Rust codebases into compact, prioritized, framework-aware Markdown skeletons within a strict token budget—stripping implementation bodies while preserving every class, struct, enum, trait, method, signature, type annotation, decorator, route mapping, and docstring summary.
 
 Repository: `https://github.com/rozievkomiljon/context-diet`
 
@@ -9,11 +9,12 @@ Repository: `https://github.com/rozievkomiljon/context-diet`
 AI coding agents routinely burn tens of thousands of context tokens just discovering where classes, routes, models, types, and Tauri commands live. Hydrogen puts your repository on a **context diet**:
 
 - **70–90% token reduction** before an agent opens a single full implementation file.
+- **Architectural importance ranking**: Surfaces models, schemas, serializers, routes/URLs, entrypoints, and configs first; services/views/pages second; and tests/fixtures last—deterministically across OSes.
+- **Token budget & focus boosting**: Enforces `--max-tokens` (default `12000`) with an omitted-files summary footer, and supports `--focus <keywords>` to pull matching modules straight to the top.
+- **`.gitignore`-aware traversal**: Parses root and nested `.gitignore` rules (wildcards, directory rules, anchored paths, and `!` negations) without wasting I/O on ignored files.
 - **Zero third-party dependencies**: Built strictly with the Python 3.10+ standard library (`ast`, `pathlib`, `re`, `os`, `sys`, `argparse`).
 - **Framework-aware intelligence**: Automatically annotates Django Models, DRF Serializers, Django `urls.py` route tables, FastAPI routes, Next.js App Router URLs, and Tauri Rust commands.
-- **Low-RAM streaming**: Processes and streams files one by one without loading the entire repository into memory.
-- **Cross-platform deterministic paths**: Always normalizes paths with `.as_posix()` so Linux, macOS, and Windows produce identical Markdown.
-- **Resilient**: Isolates `SyntaxError` and encoding errors to compact inline comments instead of crashing the scan.
+- **Cross-platform & resilient**: Normalizes all paths with `.as_posix()` and isolates `SyntaxError` / encoding errors into compact inline comments.
 
 ## What It Extracts
 
@@ -66,13 +67,23 @@ git clone https://github.com/rozievkomiljon/context-diet.git
 
 ## CLI Usage
 
-Extract the skeleton of the current repository with compression stats printed to `stderr`:
+Extract the prioritized skeleton of the current repository with compression stats printed to `stderr`:
 
 ```bash
 python3 scripts/extract_skeleton.py . --stats
 ```
 
-Filter by language using `--lang` (supports `py`, `python`, `ts`, `tsx`, `typescript`, `js`, `jsx`, `javascript`, `rs`, `rust`):
+Enforce a tighter token budget and boost specific domain files with `--focus`:
+
+```bash
+# Fit output inside 4000 estimated tokens
+python3 scripts/extract_skeleton.py . --max-tokens 4000 --stats
+
+# Pull auth and billing modules to the very top of the output
+python3 scripts/extract_skeleton.py . --focus auth,billing --max-tokens 6000 --stats
+```
+
+Filter by language or override `.gitignore` rules:
 
 ```bash
 # Python and TypeScript files only
@@ -80,12 +91,9 @@ python3 scripts/extract_skeleton.py . --lang py,ts --stats
 
 # Rust backend / Tauri commands only
 python3 scripts/extract_skeleton.py src-tauri --lang rust --stats
-```
 
-Scan a specific directory with a custom file limit and save the Markdown map to a file:
-
-```bash
-python3 scripts/extract_skeleton.py src --max-files 200 --stats > skeleton.md
+# Include files normally excluded by .gitignore
+python3 scripts/extract_skeleton.py . --no-gitignore --stats
 ```
 
 Run the built-in unit test suite:

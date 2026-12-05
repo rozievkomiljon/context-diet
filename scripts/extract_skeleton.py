@@ -8,7 +8,9 @@ import ast
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
@@ -42,6 +44,99 @@ TS_JS_EXTENSIONS: frozenset[str] = frozenset({".ts", ".tsx", ".js", ".jsx"})
 RUST_EXTENSIONS: frozenset[str] = frozenset({".rs"})
 SUPPORTED_EXTENSIONS: frozenset[str] = (
     PYTHON_EXTENSIONS | TS_JS_EXTENSIONS | RUST_EXTENSIONS
+)
+
+DEFAULT_MAX_FILES = 150
+DEFAULT_MAX_TOKENS = 12000
+
+_HIGH_PRIORITY_TAGS: frozenset[str] = frozenset({
+    "[Django Models]",
+    "[DRF Serializers]",
+    "[Django URLs]",
+    "[FastAPI Routes]",
+    "[Tauri Commands]",
+})
+
+_TIER1_EXACT_NAMES: frozenset[str] = frozenset({
+    "models.py",
+    "model.py",
+    "schemas.py",
+    "schema.py",
+    "serializers.py",
+    "serializer.py",
+    "urls.py",
+    "routes.py",
+    "router.py",
+    "route.ts",
+    "route.tsx",
+    "route.js",
+    "route.jsx",
+    "main.py",
+    "manage.py",
+    "app.py",
+    "wsgi.py",
+    "asgi.py",
+    "settings.py",
+    "config.py",
+    "config.ts",
+    "config.js",
+    "config.rs",
+    "settings.ts",
+    "index.ts",
+    "index.tsx",
+    "index.js",
+    "main.ts",
+    "main.rs",
+    "lib.rs",
+    "mod.rs",
+    "models.rs",
+    "schema.rs",
+    "types.ts",
+})
+
+_TIER2_DIRS_OR_STEMS: frozenset[str] = frozenset({
+    "service",
+    "services",
+    "view",
+    "views",
+    "controller",
+    "controllers",
+    "handler",
+    "handlers",
+    "middleware",
+    "hook",
+    "hooks",
+    "store",
+    "stores",
+    "page",
+    "layout",
+    "loading",
+    "error",
+})
+
+_TIER3_DIRS: frozenset[str] = frozenset({
+    "tests",
+    "test",
+    "__tests__",
+    "spec",
+    "specs",
+    "fixtures",
+    "seeds",
+    "scripts",
+})
+
+_TIER3_TEST_SUFFIXES: tuple[str, ...] = (
+    "_test.py",
+    "_test.rs",
+    "_test.go",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".spec.jsx",
 )
 
 MAX_PREVIEW_LEN = 70
@@ -1508,6 +1603,279 @@ def parse_lang_filter(raw_lang: str) -> frozenset[str]:
     return frozenset(exts)
 
 
+# ---------------------------------------------------------------------------
+# .gitignore parser, architectural scorer, and token budget engine
+# ---------------------------------------------------------------------------
+
+
+def _compile_gitignore_regex(pattern: str, *, anchored: bool) -> re.Pattern[str]:
+    """Compile a gitignore glob pattern into a POSIX-path regex."""
+    regex_parts: list[str] = []
+    i = 0
+    n = len(pattern)
+
+    while i < n:
+        if pattern.startswith("**/", i):
+            regex_parts.append("(?:.+/)?")
+            i += 3
+            continue
+        if pattern.startswith("/**", i):
+            regex_parts.append("(?:/.*)?")
+            i += 3
+            continue
+        if pattern.startswith("**", i):
+            regex_parts.append(".*")
+            i += 2
+            continue
+
+        ch = pattern[i]
+        if ch == "*":
+            regex_parts.append("[^/]*")
+        elif ch == "?":
+            regex_parts.append("[^/]")
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end != -1:
+                inner = pattern[i + 1 : end]
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                regex_parts.append(f"[{inner}]")
+                i = end + 1
+                continue
+            regex_parts.append(re.escape(ch))
+        else:
+            regex_parts.append(re.escape(ch))
+        i += 1
+
+    body = "".join(regex_parts)
+    prefix = "^" if anchored else "(?:^|/)"
+    return re.compile(f"{prefix}{body}$")
+
+
+@dataclass(frozen=True)
+class GitIgnoreRule:
+    """Single parsed rule from a .gitignore file."""
+
+    base_rel: str
+    raw_pattern: str
+    negated: bool
+    dir_only: bool
+    anchored: bool
+    regex: re.Pattern[str]
+
+    def _scope_subpath(self, rel_path: str) -> str | None:
+        if not self.base_rel:
+            return rel_path
+        if rel_path == self.base_rel:
+            return ""
+        prefix = self.base_rel + "/"
+        if rel_path.startswith(prefix):
+            return rel_path[len(prefix) :]
+        return None
+
+    def matches_exact(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Return True if this rule matches rel_path itself."""
+        if self.dir_only and not is_dir:
+            return False
+        sub = self._scope_subpath(rel_path)
+        if not sub:
+            return False
+        return self.regex.match(sub) is not None
+
+    def matches_path_or_ancestor(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Return True if this rule matches rel_path or any ancestor directory."""
+        if self.matches_exact(rel_path, is_dir=is_dir):
+            return True
+        if self.negated:
+            return False
+        parts = rel_path.split("/")
+        for depth in range(1, len(parts)):
+            ancestor = "/".join(parts[:depth])
+            if self.matches_exact(ancestor, is_dir=True):
+                return True
+        return False
+
+    def could_match_inside(self, rel_dir: str) -> bool:
+        """Return True if a negated rule could un-ignore an entry inside rel_dir."""
+        if not self.negated:
+            return False
+        sub = self._scope_subpath(rel_dir)
+        if sub is None:
+            return self.base_rel.startswith(rel_dir + "/")
+        if not self.anchored or "**" in self.raw_pattern:
+            return True
+        return self.raw_pattern.startswith(sub + "/") or sub == self.raw_pattern
+
+
+class GitIgnoreMatcher:
+    """Evaluates nested .gitignore rules with git-compatible last-match-wins semantics."""
+
+    def __init__(self) -> None:
+        self.rules: list[GitIgnoreRule] = []
+        self._loaded_dirs: set[str] = set()
+
+    def load_directory(self, dir_path: Path, base_rel: str) -> None:
+        """Load .gitignore from dir_path if present and not already loaded."""
+        if base_rel in self._loaded_dirs:
+            return
+        self._loaded_dirs.add(base_rel)
+        gi_path = dir_path / ".gitignore"
+        if not gi_path.is_file():
+            return
+        try:
+            content = gi_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+
+        for raw_line in content.splitlines():
+            rule = self._parse_line(raw_line, base_rel)
+            if rule is not None:
+                self.rules.append(rule)
+
+    @staticmethod
+    def _parse_line(raw_line: str, base_rel: str) -> GitIgnoreRule | None:
+        line = raw_line.rstrip("\r\n")
+        if not line.strip():
+            return None
+        # Trim trailing unescaped spaces
+        while line.endswith(" ") and not line.endswith("\\ "):
+            line = line[:-1]
+        if not line or line.startswith("#"):
+            return None
+
+        negated = False
+        if line.startswith("!"):
+            negated = True
+            line = line[1:]
+        elif line.startswith("\\#") or line.startswith("\\!"):
+            line = line[1:]
+
+        line = line.replace("\\ ", " ").replace("\\", "/")
+        if not line:
+            return None
+
+        dir_only = line.endswith("/")
+        if dir_only:
+            line = line.rstrip("/")
+        if not line:
+            return None
+
+        anchored = line.startswith("/") or ("/" in line)
+        if line.startswith("/"):
+            line = line.lstrip("/")
+        if not line:
+            return None
+
+        return GitIgnoreRule(
+            base_rel=base_rel,
+            raw_pattern=line,
+            negated=negated,
+            dir_only=dir_only,
+            anchored=anchored,
+            regex=_compile_gitignore_regex(line, anchored=anchored),
+        )
+
+    def is_ignored(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Evaluate all loaded rules in order; last matching rule wins."""
+        ignored = False
+        for rule in self.rules:
+            if rule.matches_path_or_ancestor(rel_path, is_dir=is_dir):
+                ignored = not rule.negated
+        return ignored
+
+    def should_prune_dir(self, rel_dir: str) -> bool:
+        """Return True if rel_dir is ignored and no negation rule targets inside it."""
+        if not self.is_ignored(rel_dir, is_dir=True):
+            return False
+        return not any(rule.could_match_inside(rel_dir) for rule in self.rules)
+
+
+def parse_focus_keywords(raw_focus: str | None) -> tuple[str, ...]:
+    """Parse --focus comma-separated keywords into lowercase tokens."""
+    if not raw_focus:
+        return ()
+    return tuple(tok.strip().lower() for tok in raw_focus.split(",") if tok.strip())
+
+
+def score_file(
+    rel_path: str,
+    tags: list[str] | tuple[str, ...] = (),
+    skeleton: str = "",
+    focus_keywords: tuple[str, ...] = (),
+) -> int:
+    """Compute a deterministic architectural importance score for a file."""
+    norm_path = rel_path.replace("\\", "/")
+    lower_path = norm_path.lower()
+    parts = [p for p in lower_path.split("/") if p]
+    filename = parts[-1] if parts else ""
+    stem = Path(filename).stem.lower()
+    dir_parts = set(parts[:-1])
+
+    # Tier 3: Tests, fixtures, seeds, and helper scripts (checked before Tier 1 names)
+    is_test_file = (
+        bool(dir_parts & _TIER3_DIRS)
+        or filename.startswith("test_")
+        or filename.endswith(_TIER3_TEST_SUFFIXES)
+        or stem in ("conftest", "seed", "seeds", "fixture", "fixtures")
+    )
+
+    if is_test_file:
+        base_score = 80 if ("test" in filename or bool(dir_parts & {"tests", "test", "__tests__", "spec", "specs"})) else 100
+    else:
+        has_tier1_tag = any(
+            tag in _HIGH_PRIORITY_TAGS or tag.startswith("[Next.js API Route:")
+            for tag in tags
+        )
+        has_tier1_name = (
+            filename in _TIER1_EXACT_NAMES
+            or stem in (
+                "models",
+                "model",
+                "schemas",
+                "schema",
+                "serializers",
+                "serializer",
+                "urls",
+                "routes",
+                "router",
+                "route",
+                "settings",
+                "config",
+            )
+        )
+        if has_tier1_tag or has_tier1_name:
+            base_score = 300
+        else:
+            has_tier2_hint = (
+                bool(dir_parts & _TIER2_DIRS_OR_STEMS)
+                or stem in _TIER2_DIRS_OR_STEMS
+                or any(tag.startswith("[Next.js ") for tag in tags)
+            )
+            base_score = 220 if has_tier2_hint else 200
+
+    if focus_keywords:
+        haystack_parts = [lower_path]
+        if tags:
+            haystack_parts.append(" ".join(tags).lower())
+        if skeleton:
+            haystack_parts.append(skeleton.lower())
+        haystack = "\n".join(haystack_parts)
+        if any(kw in haystack for kw in focus_keywords):
+            base_score += 1000
+
+    return base_score
+
+
+@dataclass
+class _CandidateRecord:
+    """Compact extracted skeleton record held for ranking and budget emission."""
+
+    score: int
+    rel_path: str
+    block_text: str
+    raw_chars: int
+
+
 def _extract_file_skeleton(
     file_path: Path,
     rel_path: str = "",
@@ -1548,82 +1916,192 @@ def _extract_file_skeleton(
 def _iter_source_files(
     root: Path,
     allowed_extensions: frozenset[str] | None = None,
-) -> Iterator[Path]:
-    """Generator yielding supported source files while pruning ignored directories."""
+    *,
+    respect_gitignore: bool = True,
+) -> Iterator[tuple[Path, str]]:
+    """Yield (file_path, posix_rel_path) while pruning ignored and .gitignore entries."""
     active_exts = (
         allowed_extensions if allowed_extensions is not None else SUPPORTED_EXTENSIONS
     )
     if root.is_file():
         if root.suffix.lower() in active_exts:
-            yield root
+            yield root, root.name
         return
 
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-        dirnames[:] = sorted(
-            d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".")
-        )
+    matcher = GitIgnoreMatcher() if respect_gitignore else None
+
+    for dirpath_str, dirnames, filenames in os.walk(root, topdown=True):
+        dirpath = Path(dirpath_str)
+        rel_dir = "" if dirpath == root else dirpath.relative_to(root).as_posix()
+
+        if matcher is not None:
+            matcher.load_directory(dirpath, rel_dir)
+
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in IGNORED_DIRS or d.startswith("."):
+                continue
+            rel_sub = f"{rel_dir}/{d}" if rel_dir else d
+            if matcher is not None and matcher.should_prune_dir(rel_sub):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
         for fname in sorted(filenames):
-            fpath = Path(dirpath) / fname
-            if fpath.suffix.lower() in active_exts:
-                yield fpath
+            fpath = dirpath / fname
+            if fpath.suffix.lower() not in active_exts:
+                continue
+            rel_file = f"{rel_dir}/{fname}" if rel_dir else fname
+            if matcher is not None and matcher.is_ignored(rel_file, is_dir=False):
+                continue
+            yield fpath, rel_file
+
+
+def _subdir_bucket(rel_path: str) -> str:
+    """Return top-level directory bucket (or '.') for omitted-file summary."""
+    parts = rel_path.split("/")
+    if len(parts) <= 1:
+        return "."
+    if len(parts) >= 3 and parts[0] in ("src", "apps", "packages"):
+        return f"{parts[0]}/{parts[1]}"
+    return parts[0]
+
+
+def _format_omitted_footer(
+    omitted_count: int,
+    omitted_tokens: int,
+    dir_counts: Counter[str],
+) -> str:
+    """Format a compact footer summarizing omitted files and top subdirectories."""
+    top_dirs = sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    dir_summary = ", ".join(f"`{d}` ({cnt})" for d, cnt in top_dirs)
+    lines = [
+        "\n---\n",
+        f"> **Omitted Files Summary**: {omitted_count} file(s) omitted (~{omitted_tokens} tokens).\n",
+    ]
+    if dir_summary:
+        lines.append(f"> Top omitted directories: {dir_summary}.\n")
+    lines.append(
+        "> Tip: Re-run with `--focus <keyword>` or target a specific subdirectory.\n"
+    )
+    return "".join(lines)
 
 
 def run_extraction(
     target: Path,
     *,
-    max_files: int = 150,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    focus_keywords: tuple[str, ...] = (),
+    respect_gitignore: bool = True,
     out: TextIO | None = None,
     err: TextIO | None = None,
     show_stats: bool = False,
     allowed_extensions: frozenset[str] | None = None,
 ) -> tuple[int, int, int]:
-    """Stream skeleton extraction for target path and return (files, raw_chars, diet_chars)."""
+    """Rank, budget, and stream skeleton extraction for target path.
+
+    Returns (emitted_file_count, emitted_raw_chars, diet_chars).
+    """
     stdout = out if out is not None else sys.stdout
     stderr = err if err is not None else sys.stderr
-
-    diet_chars = 0
-    raw_chars = 0
-    file_count = 0
-
-    def emit(text: str) -> None:
-        nonlocal diet_chars
-        stdout.write(text)
-        diet_chars += len(text)
 
     if not target.exists():
         stderr.write(f"[Hydrogen] Path not found: {target.as_posix()}\n")
         return 0, 0, 0
 
     display_root = target.as_posix() if target.as_posix() != "." else "."
-    emit(f"# Hydrogen Skeleton: `{display_root}`\n")
+    header = f"# Hydrogen Skeleton: `{display_root}`\n"
 
-    is_single_file = target.is_file()
+    # Stage 1: Collect candidate paths (lightweight strings only) and pre-rank by path.
+    discovered: list[tuple[int, str, Path]] = []
+    for fpath, rel_path in _iter_source_files(
+        target,
+        allowed_extensions,
+        respect_gitignore=respect_gitignore,
+    ):
+        path_score = score_file(rel_path, (), "", focus_keywords)
+        discovered.append((path_score, rel_path, fpath))
 
-    for fpath in _iter_source_files(target, allowed_extensions):
-        if file_count >= max_files:
-            break
+    discovered.sort(key=lambda item: (-item[0], item[1]))
 
-        file_count += 1
-        rel_path = (
-            fpath.name
-            if is_single_file
-            else fpath.relative_to(target).as_posix()
-        )
+    selected_paths = discovered[:max_files]
+    max_file_omitted = discovered[max_files:]
+
+    # Stage 2: Extract skeletons one file at a time without retaining raw file bodies.
+    records: list[_CandidateRecord] = []
+    for _, rel_path, fpath in selected_paths:
         lang = LANG_BY_EXT.get(fpath.suffix.lower(), "")
-
         skeleton, file_raw_chars, error_comment, tags = _extract_file_skeleton(
             fpath,
             rel_path,
         )
-        raw_chars += file_raw_chars
         tag_suffix = (" " + " ".join(tags)) if tags else ""
 
         if error_comment is not None:
-            emit(f"\n## `{rel_path}`{tag_suffix}\n{error_comment}\n")
+            block_text = f"\n## `{rel_path}`{tag_suffix}\n{error_comment}\n"
         elif skeleton.strip():
-            emit(f"\n## `{rel_path}`{tag_suffix}\n```{lang}\n{skeleton}\n```\n")
+            block_text = f"\n## `{rel_path}`{tag_suffix}\n```{lang}\n{skeleton}\n```\n"
         elif tags:
-            emit(f"\n## `{rel_path}`{tag_suffix}\n")
+            block_text = f"\n## `{rel_path}`{tag_suffix}\n"
+        else:
+            block_text = ""
+
+        final_score = score_file(rel_path, tags, skeleton, focus_keywords)
+        records.append(
+            _CandidateRecord(
+                score=final_score,
+                rel_path=rel_path,
+                block_text=block_text,
+                raw_chars=file_raw_chars,
+            )
+        )
+
+    records.sort(key=lambda rec: (-rec.score, rec.rel_path))
+
+    # Stage 3: Enforce --max-tokens budget (always emit at least top-1 non-empty block).
+    diet_chars = 0
+    raw_chars = 0
+    emitted_files = 0
+    omitted_count = 0
+    omitted_tokens = 0
+    omitted_dirs: Counter[str] = Counter()
+
+    def emit(text: str) -> None:
+        nonlocal diet_chars
+        stdout.write(text)
+        diet_chars += len(text)
+
+    emit(header)
+    non_empty_emitted = 0
+
+    for rec in records:
+        if not rec.block_text:
+            emitted_files += 1
+            raw_chars += rec.raw_chars
+            continue
+
+        projected_tokens = (diet_chars + len(rec.block_text)) // 4
+        if non_empty_emitted == 0 or projected_tokens <= max_tokens:
+            emit(rec.block_text)
+            emitted_files += 1
+            non_empty_emitted += 1
+            raw_chars += rec.raw_chars
+        else:
+            omitted_count += 1
+            omitted_tokens += len(rec.block_text) // 4
+            omitted_dirs[_subdir_bucket(rec.rel_path)] += 1
+
+    for _, rel_path, fpath in max_file_omitted:
+        omitted_count += 1
+        omitted_dirs[_subdir_bucket(rel_path)] += 1
+        try:
+            omitted_tokens += fpath.stat().st_size // 4
+        except OSError:
+            pass
+
+    if omitted_count > 0:
+        emit(_format_omitted_footer(omitted_count, omitted_tokens, omitted_dirs))
 
     if show_stats:
         raw_tokens = raw_chars // 4
@@ -1634,13 +2112,13 @@ def run_extraction(
             else 0.0
         )
         stderr.write(
-            f"[Hydrogen] Files: {file_count} | "
+            f"[Hydrogen] Files: {emitted_files} | "
             f"Raw tokens: {raw_tokens} | "
             f"Diet tokens: {diet_tokens} | "
             f"Saved: {saved_pct:.1f}%\n"
         )
 
-    return file_count, raw_chars, diet_chars
+    return emitted_files, raw_chars, diet_chars
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1658,14 +2136,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-files",
         type=int,
-        default=150,
-        help="Maximum number of source files to process (default: 150).",
+        default=DEFAULT_MAX_FILES,
+        help=f"Maximum number of source files to process (default: {DEFAULT_MAX_FILES}).",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=DEFAULT_MAX_TOKENS,
+        help=f"Maximum estimated output tokens to emit (default: {DEFAULT_MAX_TOKENS}).",
+    )
+    parser.add_argument(
+        "--focus",
+        type=str,
+        default=None,
+        help="Comma-separated keywords to boost matching files to the top.",
     )
     parser.add_argument(
         "--lang",
         type=str,
         default=None,
         help="Comma-separated language filters (e.g. py,ts,rs or python,rust).",
+    )
+    parser.add_argument(
+        "--no-gitignore",
+        action="store_true",
+        help="Do not exclude files matched by .gitignore rules.",
     )
     parser.add_argument(
         "--stats",
@@ -1695,6 +2190,9 @@ def main(argv: list[str] | None = None) -> int:
     run_extraction(
         target,
         max_files=max(0, args.max_files),
+        max_tokens=max(1, args.max_tokens),
+        focus_keywords=parse_focus_keywords(args.focus),
+        respect_gitignore=not args.no_gitignore,
         show_stats=args.stats,
         allowed_extensions=allowed_extensions,
     )

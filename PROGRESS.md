@@ -6,23 +6,26 @@
 ## Bajarildi
 - **Phase 1 (`38d23be`)**:
   - Git ombori (`main`), `.gitignore`, Python AST ajratuvchi, TS/JS leksik ajratuvchi, past xotira oqimi, xato izolyatsiyasi, `--max-files` / `--stats`, `SKILL.md`, `README.md` va `tests/test_phase1_core.py` yakunlandi.
-- **Phase 2 (Framework-Aware Intelligence & Multi-Language Expansion)**:
-  - **Rust (`.rs`) skelet ajratuvchi**: `pub struct`, `struct`, `pub enum`, `enum`, `pub trait`, `trait`, `pub type`, `pub const`/`pub static`, `impl` / `impl<...> Trait for Type` bloklari, `pub fn` / `pub async fn` va `#[tauri::command]` / `#[derive(...)]` atributlari (ichki izohlar, lifetime `'a` va xom matnlar `r#"..."#` bilan xavfsiz ishlash).
-  - **Framework-aware sarlavha teglari**:
-    - Django: `[Django Models]`, `[DRF Serializers]`, `[Django URLs]` (`urlpatterns` ichidagi `path(...)` va `re_path(...)` yo'nalishlarini to'liq saqlash bilan).
-    - FastAPI: `[FastAPI Routes]` (`@app.<method>` va `@router.<method>` dekoratorlari).
-    - Next.js App Router: `page.*`, `layout.*`, `route.*`, `loading.*`, `error.*`, `middleware.*` fayllari uchun `(group)` guruhlarini hisobga olmasdan toza URL yo'lini hisoblash (`[Next.js Page: /dashboard/[id]]`, `[Next.js API Route: /api/auth]`).
-    - Tauri: `#[tauri::command]` funksiyalari uchun `[Tauri Commands]` tegi.
-  - **`--lang` CLI filtri**: vergul bilan ajratilgan til/kengaytma aliaslari (`py`, `python`, `ts`, `tsx`, `typescript`, `js`, `jsx`, `javascript`, `rs`, `rust`) va noto'g'ri qiymatlar uchun aniq `stderr` xato xabari hamda nol bo'lmagan chiqish kodi.
-  - `SKILL.md`, `README.md` va `tests/test_phase2_frameworks.py` yangilandi.
+- **Phase 2 (`40ecaba`)**:
+  - Rust (`.rs`) skelet ajratuvchi, Django/DRF/FastAPI/Next.js/Tauri framework teglari, Django `urlpatterns` ajratuvchisi, `--lang` CLI filtri va `tests/test_phase2_frameworks.py` yakunlandi.
+- **Phase 3 (Smart Ranking, `.gitignore` Support, and Token Budget Enforcement)**:
+  - **`.gitignore` parser (`GitIgnoreMatcher`)**: ildiz va ichki kataloglardagi `.gitignore` fayllarini yuklaydi; `#` izohlari, bo'sh qatorlar, `/` katalog qoidalari, `*.log` / `**` wildcards, `/root_only` bog'langan qoidalar va `!` inkor qoidalarini qo'llab-quvvatlaydi; `--no-gitignore` bayrog'i qo'shildi.
+  - **Arxitekturaviy muhimlik reytingi (`score_file`)**:
+    - Tier 1 (`300`): modellar, sxemalar, serializerlar, URL/API marshrutlari, kirish nuqtalari (`main.*`, `manage.py`, `lib.rs`) va konfiguratsiya (`settings.*`, `config.*`).
+    - Tier 2 (`200–220`): servislar, viewlar, kontrollerlar, middleware, hooklar, storelar, sahifa/layoutlar.
+    - Tier 3 (`80–100`): testlar (`test_*.py`, `*.spec.ts`, `*.test.tsx`), fixturelar, seedlar, skriptlar.
+    - Bir xil ballar `rel_path` bo'yicha deterministik tartiblanadi.
+  - **Token byudjeti va fokus (`--max-tokens`, `--focus`)**:
+    - `--max-tokens` (standart `12000`, `len(text) // 4`): kamida top-1 fayl chiqarilishini kafolatlaydi; byudjet yoki `--max-files` sabab tushib qolgan fayllar soni, taxminiy tokenlari va asosiy kataloglari `stdout` oxirida ixcham xulosa sifatida ko'rsatiladi.
+    - `--focus <keywords>`: yo'l, framework tegi yoki ajratilgan simbollarda uchragan kalit so'zlarga `+1000` ustuvorlik beradi.
+  - `SKILL.md`, `README.md` va `tests/test_phase3_budget.py` qo'shildi.
 
 ## Jarayonda
-- Phase 2 testlarini to'liq ishga tushirish va `origin main` ga push qilish.
+- Phase 1–3 testlarini to'liq ishga tushirish va `origin main` ga push qilish.
 
 ## Keyingi qadamlar
-- Phase 3 uchun qo'shimcha tillar (Go, SQL/migrations sxemalari) yoki o'zgarmagan fayllar uchun ixtiyoriy `.hydrogen_cache.json` keshlashni ko'rib chiqish.
+- Zarurat bo'lsa Phase 4 uchun Go/SQL qo'llab-quvvatlovi yoki `.hydrogen_cache.json` inkremental kesh mexanizmini ko'rib chiqish.
 
 ## Muhim qarorlar
-- Rust skanerida `'a` lifetime belgilarini JS/TS uslubidagi bir tirnoqli satr (`'...'`) bilan adashtirmaslik uchun alohida `_scan_rs_char_or_lifetime` va `_scan_rs_balanced` yozildi.
-- Phase 1 testlari bilan to'liq moslikni saqlash uchun fayl sarlavhasi `## \`path\`` formatida qoldirilib, framework teglari uning davomiga (`## \`path\` [Django Models]`) qo'shildi.
-- Django `urlpatterns` ro'yxati 70 belgili qisqartmaga tushmasligi uchun AST darajasida alohida `_extract_django_urlpatterns` yordamchisi orqali har bir `path(...)`/`re_path(...)` qatori to'liq chiqarildi.
+- Kam xotira sarfi uchun ikki bosqichli yondashuv tanlandi: avval faqat yo'llar (`rel_path`) yig'ilib dastlabki reyting qilinadi, so'ngra fayllar birma-bir o'qilib to'liq fayl matni darhol xotiradan bo'shatiladi va faqat ixcham skelet yozuvlari (`_CandidateRecord`) yakuniy reyting hamda `--max-tokens` byudjetlash uchun saqlanadi.
+- `.gitignore` tizimida `*` belgisi `/` ni kesib o'tmasligi uchun Python `fnmatch` o'rniga aniq glob-to-regex kompilyatori (`_compile_gitignore_regex`) yozildi.
