@@ -52,9 +52,13 @@ context-diet = "context_diet.adapters.cli:main"
 hydrogen = "hydrogen.cli:main"
 
 [tool.setuptools]
-packages = ["context_diet", "context_diet.adapters", "context_diet._vendor", "hydrogen"]
+packages = [
+    "context_diet",
+    "context_diet.core",
+    "context_diet.core.parsers",
+    "context_diet.adapters",
+    "hydrogen",
+]
 
 [tool.setuptools.package-dir]
-context_diet = "src/context_diet"
-"context_diet._vendor" = "scripts"
-hydrogen = "src/hydrogen"
+"" = "src"

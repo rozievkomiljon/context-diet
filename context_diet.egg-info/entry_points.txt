@@ -1,3 +1,0 @@
-[console_scripts]
-context-diet = context_diet.adapters.cli:main
-hydrogen = hydrogen.cli:main
