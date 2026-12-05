@@ -38,11 +38,11 @@ jobs:
 
       - name: Module entrypoint version check (Linux/macOS)
         if: runner.os != 'Windows'
-        run: PYTHONPATH=src python -m hydrogen . --version
+        run: PYTHONPATH=src python -m hydrogen --version
 
       - name: Module entrypoint version check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:PYTHONPATH = "src"
-          python -m hydrogen . --version
+          python -m hydrogen --version
