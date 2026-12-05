@@ -1,0 +1,48 @@
+name: Hydrogen CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: CLI smoke check (tree)
+        run: python scripts/extract_skeleton.py . --format tree --stats
+
+      - name: CLI smoke check (json)
+        run: python scripts/extract_skeleton.py . --format json --stats
+
+      - name: Module entrypoint version check (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: PYTHONPATH=src python -m hydrogen . --version
+
+      - name: Module entrypoint version check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "src"
+          python -m hydrogen . --version

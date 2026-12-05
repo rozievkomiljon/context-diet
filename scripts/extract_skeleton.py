@@ -49,6 +49,7 @@ SUPPORTED_EXTENSIONS: frozenset[str] = (
     PYTHON_EXTENSIONS | TS_JS_EXTENSIONS | RUST_EXTENSIONS
 )
 
+VERSION = "1.0.0"
 DEFAULT_MAX_FILES = 150
 DEFAULT_MAX_TOKENS = 12000
 PARSER_VERSION = "4"
@@ -2505,10 +2506,10 @@ def run_extraction(
     return emitted_files, raw_chars, diet_chars
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, prog: str = "extract_skeleton.py") -> argparse.ArgumentParser:
     """Create the CLI argument parser for Hydrogen."""
     parser = argparse.ArgumentParser(
-        prog="extract_skeleton.py",
+        prog=prog,
         description="Hydrogen: zero-dependency AST & structural skeleton extractor.",
     )
     parser.add_argument(
@@ -2567,12 +2568,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print token compression and cache statistics to stderr.",
     )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"hydrogen {VERSION}",
+    )
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, prog: str = "extract_skeleton.py") -> int:
     """CLI entrypoint."""
-    parser = build_parser()
+    parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
     target = Path(args.path)
     if not target.exists():

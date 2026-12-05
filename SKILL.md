@@ -1,71 +1,43 @@
 ---
 name: hydrogen
-description: Extract a compact, cached, ranked, framework-aware AST and structural skeleton of Python, TypeScript, JavaScript, and Rust codebases in markdown, json, or tree formats before reading full files.
+description: Zero-dependency AST and structural skeleton extractor for Python, TypeScript, JavaScript, and Rust. Run before reading full source files to reduce context token usage by 85-93%.
 ---
 
 # Hydrogen — Structural Context Diet Skill
 
-Use **Hydrogen** before opening or reading multiple full source files in an unfamiliar or large repository.
+Run **Hydrogen** before opening or reading multiple full source files. Hydrogen works standalone via `scripts/extract_skeleton.py` (Python 3.10+ stdlib only) or via the `hydrogen` / `context-diet` CLI.
 
-## Mandatory First Step
+## Agent Decision Rules
 
-Before reading full source files, run the zero-dependency skeleton extractor on the repository root (or target subdirectory):
+1. **Large or unfamiliar repo (50+ files) -> start with `--format tree`**:
+   ```bash
+   python3 scripts/extract_skeleton.py . --format tree --stats
+   ```
+   Emits a 1-line-per-file symbol map ranked by architectural importance (models/routes/configs first, services second, tests last).
+2. **Targeted domain exploration -> use `--focus <keywords>`**:
+   ```bash
+   python3 scripts/extract_skeleton.py . --focus auth,billing --format markdown --stats
+   ```
+   Boosts files matching `<keywords>` in path, framework tag, or symbols to the top within `--max-tokens` (default `12000`).
+3. **Detailed signatures & routes -> use `--format markdown` (default)**:
+   ```bash
+   python3 scripts/extract_skeleton.py src --lang py,ts --stats
+   ```
+   Inspects full parameter signatures, type annotations, decorators, docstrings, Django `urlpatterns`, FastAPI routes, Next.js App Router URLs, and Tauri Rust commands.
+4. **Programmatic pipelines -> use `--format json`**:
+   ```bash
+   python3 scripts/extract_skeleton.py . --format json --max-tokens 4000
+   ```
+5. **Read full files ONLY for targeted edits**: Never read whole modules for discovery—read only the specific line ranges you need to modify after Hydrogen locates them.
 
-```bash
-python3 scripts/extract_skeleton.py . --stats
-```
+## Reference Flags
 
-On Windows environments where `python` is used instead of `python3`:
-
-```bash
-python scripts/extract_skeleton.py . --stats
-```
-
-## Choosing the Right Output Format (`--format`)
-
-- `--format tree`: **Macro overview for large monorepos (300+ files)** — emits an ultra-compact 1-line-per-file symbol outline (`path [Tags] -> class Foo, def bar(...)`) so you can map an entire codebase in minimal tokens.
-- `--format markdown` *(default)*: **Detailed signatures** — emits fenced code blocks with full parameter signatures, type annotations, docstrings, constants, and route tables.
-- `--format json`: **Programmatic parsing** — emits a valid JSON object (`meta`, `files`, `omitted`) enforcing `--max-tokens` cleanly without syntax truncation.
-
-```bash
-# Ultra-compact tree map for huge repositories
-python3 scripts/extract_skeleton.py . --format tree --stats
-
-# Machine-readable JSON output within a strict token budget
-python3 scripts/extract_skeleton.py . --format json --max-tokens 4000 --stats
-```
-
-## Drilling Down in Large Repositories (`--focus` & `--max-tokens`)
-
-Hydrogen ranks architecturally critical files first (models, schemas, serializers, routes/URLs, entrypoints, configs before services/views before tests), respects `.gitignore`, and enforces `--max-tokens` (default `12000`).
-
-When files are omitted due to `--max-tokens` or `--max-files`, Hydrogen reports the omitted file count, estimated omitted tokens, and top omitted subdirectories. Follow those hints using `--focus` or a subdirectory target:
-
-```bash
-# Boost files matching domain keywords to the top
-python3 scripts/extract_skeleton.py . --focus auth,billing --stats
-
-# Target a specific subdirectory with language filtering
-python3 scripts/extract_skeleton.py apps/exams --lang py --stats
-```
-
-## Incremental Caching
-
-Hydrogen caches parsed file skeletons automatically in the OS temp directory (`hydrogen_cache/`) using `(mtime_ns, size, sha256)` validation so target repositories stay clean and repeat scans are near-instant:
-
-- Default: OS temp cache directory (zero repo pollution).
-- `--local-cache`: Store cache at `<target>/.hydrogen_cache.json` (automatically excluded from scans).
-- `--no-cache`: Bypass cache reads/writes and force a fresh parse.
-
-## CLI Options
-
-- `path` (optional positional argument, default `.`): Directory or single file to scan.
-- `--format {markdown,json,tree}` (default `markdown`): Output format.
-- `--max-tokens <int>` (default `12000`): Maximum estimated output tokens (`len(text) // 4`). Always emits at least the top-1 ranked file.
-- `--max-files <int>` (default `150`): Cap the number of source files processed.
-- `--focus <keywords>`: Comma-separated case-insensitive keywords to boost matching paths, tags, or symbols to the top.
-- `--lang <langs>`: Comma-separated extensions or aliases (`py`, `python`, `ts`, `tsx`, `typescript`, `js`, `jsx`, `javascript`, `rs`, `rust`).
-- `--no-gitignore`: Include files matched by `.gitignore` rules.
-- `--local-cache`: Store cache at `<target>/.hydrogen_cache.json`.
-- `--no-cache`: Bypass cache reads and writes.
-- `--stats`: Print file count, token savings, and cache hit/miss counts to `stderr`.
+- `--format {markdown,json,tree}` (default `markdown`)
+- `--focus <kw1,kw2>`: Boost matching files to top priority
+- `--max-tokens <int>` (default `12000`): Hard output token budget with omitted-directory hints
+- `--max-files <int>` (default `150`): Cap files parsed per run
+- `--lang <py,ts,rs,...>`: Filter by language extension or alias
+- `--no-gitignore`: Include gitignored files
+- `--local-cache` / `--no-cache`: Control incremental `(mtime_ns, size, sha256)` cache (stored in OS temp dir by default)
+- `--stats`: Print token savings and cache hits/misses to `stderr`
+- `--version`: Print installed Hydrogen version
