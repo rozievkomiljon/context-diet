@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -38,7 +39,10 @@ IGNORED_DIRS: frozenset[str] = frozenset({
 
 PYTHON_EXTENSIONS: frozenset[str] = frozenset({".py"})
 TS_JS_EXTENSIONS: frozenset[str] = frozenset({".ts", ".tsx", ".js", ".jsx"})
-SUPPORTED_EXTENSIONS: frozenset[str] = PYTHON_EXTENSIONS | TS_JS_EXTENSIONS
+RUST_EXTENSIONS: frozenset[str] = frozenset({".rs"})
+SUPPORTED_EXTENSIONS: frozenset[str] = (
+    PYTHON_EXTENSIONS | TS_JS_EXTENSIONS | RUST_EXTENSIONS
+)
 
 MAX_PREVIEW_LEN = 70
 
@@ -48,6 +52,42 @@ LANG_BY_EXT: dict[str, str] = {
     ".tsx": "tsx",
     ".js": "js",
     ".jsx": "jsx",
+    ".rs": "rust",
+}
+
+LANG_ALIASES: dict[str, frozenset[str]] = {
+    "py": frozenset({".py"}),
+    "python": frozenset({".py"}),
+    "ts": frozenset({".ts", ".tsx"}),
+    "tsx": frozenset({".tsx"}),
+    "typescript": frozenset({".ts", ".tsx"}),
+    "js": frozenset({".js", ".jsx"}),
+    "jsx": frozenset({".jsx"}),
+    "javascript": frozenset({".js", ".jsx"}),
+    "rs": frozenset({".rs"}),
+    "rust": frozenset({".rs"}),
+}
+
+_FASTAPI_ROUTE_METHODS: frozenset[str] = frozenset({
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "options",
+    "head",
+    "trace",
+    "api_route",
+    "websocket",
+})
+
+_NEXTJS_SPECIAL_STEMS: dict[str, str] = {
+    "page": "Next.js Page",
+    "layout": "Next.js Layout",
+    "route": "Next.js API Route",
+    "loading": "Next.js Loading",
+    "error": "Next.js Error",
+    "middleware": "Next.js Middleware",
 }
 
 
@@ -115,12 +155,59 @@ def _format_arguments(args: ast.arguments) -> str:
     return ", ".join(params)
 
 
+def _add_tag(tags: list[str], tag: str) -> None:
+    """Append a framework tag if not already present."""
+    if tag not in tags:
+        tags.append(tag)
+
+
+def _detect_py_decorator_tags(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    tags: list[str],
+) -> None:
+    """Detect FastAPI route decorators on a function."""
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Attribute) and target.attr in _FASTAPI_ROUTE_METHODS:
+            if isinstance(target.value, ast.Name) and (
+                target.value.id in ("app", "router")
+                or target.value.id.endswith("_router")
+            ):
+                _add_tag(tags, "[FastAPI Routes]")
+
+
+def _detect_py_class_tags(bases: list[str], tags: list[str]) -> None:
+    """Detect Django Model and DRF Serializer base classes."""
+    for base in bases:
+        if base == "models.Model" or base.endswith(".Model") or base in (
+            "AbstractUser",
+            "AbstractBaseUser",
+        ):
+            _add_tag(tags, "[Django Models]")
+        if base in (
+            "Serializer",
+            "ModelSerializer",
+            "HyperlinkedModelSerializer",
+            "ListSerializer",
+        ) or base.endswith((
+            ".Serializer",
+            ".ModelSerializer",
+            ".HyperlinkedModelSerializer",
+            ".ListSerializer",
+        )):
+            _add_tag(tags, "[DRF Serializers]")
+
+
 def _extract_py_function(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     indent: str,
     lines: list[str],
+    tags: list[str] | None = None,
 ) -> None:
     """Extract a Python function or async function signature and docstring summary."""
+    if tags is not None:
+        _detect_py_decorator_tags(node, tags)
+
     for dec in node.decorator_list:
         lines.append(f"{indent}@{ast.unparse(dec)}")
 
@@ -141,15 +228,53 @@ def _is_exported_constant(name: str) -> bool:
     return name == "__all__" or (name.isupper() and any(ch.isalpha() for ch in name))
 
 
+def _flatten_url_elements(expr: ast.expr) -> list[str]:
+    """Flatten list/tuple/concatenation expressions in Django urlpatterns."""
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        return [ast.unparse(elt) for elt in expr.elts]
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _flatten_url_elements(expr.left) + _flatten_url_elements(expr.right)
+    return [ast.unparse(expr)]
+
+
+def _extract_django_urlpatterns(
+    value: ast.expr,
+    lines: list[str],
+    *,
+    augmented: bool = False,
+) -> None:
+    """Extract Django urlpatterns entries cleanly without truncation."""
+    op = "+=" if augmented else "="
+    elements = _flatten_url_elements(value)
+    if isinstance(value, (ast.List, ast.Tuple, ast.BinOp)):
+        lines.append(f"urlpatterns {op} [")
+        for elt in elements:
+            lines.append(f"    {elt},")
+        lines.append("]")
+    else:
+        lines.append(f"urlpatterns {op} {ast.unparse(value)}")
+
+
 def _extract_py_assign(
     node: ast.Assign,
     indent: str,
     lines: list[str],
     *,
     class_scope: bool,
+    tags: list[str] | None = None,
 ) -> None:
-    """Extract module-level constants/__all__ or class-level assignments."""
+    """Extract module-level constants/__all__/urlpatterns or class-level assignments."""
     if not class_scope:
+        is_urlpatterns = any(
+            isinstance(target, ast.Name) and target.id == "urlpatterns"
+            for target in node.targets
+        )
+        if is_urlpatterns:
+            if tags is not None:
+                _add_tag(tags, "[Django URLs]")
+            _extract_django_urlpatterns(node.value, lines)
+            return
+
         matched = any(
             isinstance(target, ast.Name) and _is_exported_constant(target.id)
             for target in node.targets
@@ -168,9 +293,16 @@ def _extract_py_annassign(
     lines: list[str],
     *,
     class_scope: bool,
+    tags: list[str] | None = None,
 ) -> None:
-    """Extract module-level annotated constants or class-level typed attributes."""
+    """Extract module-level annotated constants/urlpatterns or class-level typed attributes."""
     if not class_scope:
+        if isinstance(node.target, ast.Name) and node.target.id == "urlpatterns":
+            if node.value is not None:
+                if tags is not None:
+                    _add_tag(tags, "[Django URLs]")
+                _extract_django_urlpatterns(node.value, lines)
+            return
         if not (isinstance(node.target, ast.Name) and _is_exported_constant(node.target.id)):
             return
 
@@ -183,12 +315,20 @@ def _extract_py_annassign(
         lines.append(f"{indent}{target}: {annotation}")
 
 
-def _extract_py_class(node: ast.ClassDef, indent: str, lines: list[str]) -> None:
+def _extract_py_class(
+    node: ast.ClassDef,
+    indent: str,
+    lines: list[str],
+    tags: list[str] | None = None,
+) -> None:
     """Extract a Python class, its attributes, methods, and nested classes."""
     for dec in node.decorator_list:
         lines.append(f"{indent}@{ast.unparse(dec)}")
 
     bases: list[str] = [ast.unparse(b) for b in node.bases]
+    if tags is not None:
+        _detect_py_class_tags(bases, tags)
+
     for kw in node.keywords:
         if kw.arg is not None:
             bases.append(f"{kw.arg}={ast.unparse(kw.value)}")
@@ -207,34 +347,45 @@ def _extract_py_class(node: ast.ClassDef, indent: str, lines: list[str]) -> None
 
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign):
-            _extract_py_annassign(stmt, inner_indent, lines, class_scope=True)
+            _extract_py_annassign(stmt, inner_indent, lines, class_scope=True, tags=tags)
         elif isinstance(stmt, ast.Assign):
-            _extract_py_assign(stmt, inner_indent, lines, class_scope=True)
+            _extract_py_assign(stmt, inner_indent, lines, class_scope=True, tags=tags)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _extract_py_function(stmt, inner_indent, lines)
+            _extract_py_function(stmt, inner_indent, lines, tags=tags)
         elif isinstance(stmt, ast.ClassDef):
-            _extract_py_class(stmt, inner_indent, lines)
+            _extract_py_class(stmt, inner_indent, lines, tags=tags)
 
     if len(lines) == body_start:
         lines.append(f"{inner_indent}...")
 
 
-def extract_python_skeleton(source: str) -> str:
-    """Parse Python source with ast and return a compact structural skeleton."""
+def extract_python_skeleton_with_tags(source: str) -> tuple[str, list[str]]:
+    """Parse Python source with ast and return (skeleton_text, framework_tags)."""
     tree = ast.parse(source)
     lines: list[str] = []
+    tags: list[str] = []
 
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign):
-            _extract_py_assign(stmt, "", lines, class_scope=False)
+            _extract_py_assign(stmt, "", lines, class_scope=False, tags=tags)
         elif isinstance(stmt, ast.AnnAssign):
-            _extract_py_annassign(stmt, "", lines, class_scope=False)
+            _extract_py_annassign(stmt, "", lines, class_scope=False, tags=tags)
+        elif isinstance(stmt, ast.AugAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id == "urlpatterns":
+                _add_tag(tags, "[Django URLs]")
+                _extract_django_urlpatterns(stmt.value, lines, augmented=True)
         elif isinstance(stmt, ast.ClassDef):
-            _extract_py_class(stmt, "", lines)
+            _extract_py_class(stmt, "", lines, tags=tags)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _extract_py_function(stmt, "", lines)
+            _extract_py_function(stmt, "", lines, tags=tags)
 
-    return "\n".join(lines)
+    return "\n".join(lines), tags
+
+
+def extract_python_skeleton(source: str) -> str:
+    """Parse Python source with ast and return a compact structural skeleton."""
+    skeleton, _ = extract_python_skeleton_with_tags(source)
+    return skeleton
 
 
 # ---------------------------------------------------------------------------
@@ -903,39 +1054,507 @@ def extract_ts_js_skeleton(source: str) -> str:
     return "\n\n".join(blocks)
 
 
-def _extract_file_skeleton(file_path: Path) -> tuple[str, int, str | None]:
-    """Read a single file and extract its structural skeleton.
+# ---------------------------------------------------------------------------
+# Rust (.rs) lexical skeleton extractor
+# ---------------------------------------------------------------------------
 
-    Returns (skeleton_text, raw_char_count, error_comment).
+_TAURI_CMD_RE = re.compile(r"#\[\s*tauri\s*::\s*command\s*\]")
+
+
+def _skip_rs_ws_and_comments(src: str, idx: int) -> int:
+    """Skip whitespace, // comments, and nested /* ... */ block comments."""
+    n = len(src)
+    while idx < n:
+        if src[idx].isspace():
+            idx += 1
+        elif src.startswith("//", idx):
+            nl = src.find("\n", idx + 2)
+            idx = n if nl == -1 else nl + 1
+        elif src.startswith("/*", idx):
+            depth = 1
+            idx += 2
+            while idx < n and depth > 0:
+                if src.startswith("/*", idx):
+                    depth += 1
+                    idx += 2
+                elif src.startswith("*/", idx):
+                    depth -= 1
+                    idx += 2
+                else:
+                    idx += 1
+        else:
+            break
+    return idx
+
+
+def _scan_rs_raw_string(src: str, idx: int) -> tuple[bool, int]:
+    """Scan a Rust raw string (r\"...\", r#\"...\"#, br#\"...\"#) if present at idx."""
+    n = len(src)
+    pos = idx
+    if pos < n and src[pos] == "b":
+        pos += 1
+    if pos >= n or src[pos] != "r":
+        return False, idx
+    pos += 1
+    hashes = 0
+    while pos < n and src[pos] == "#":
+        hashes += 1
+        pos += 1
+    if pos >= n or src[pos] != '"':
+        return False, idx
+    pos += 1
+    closing = '"' + ("#" * hashes)
+    end = src.find(closing, pos)
+    return True, (n if end == -1 else end + len(closing))
+
+
+def _scan_rs_char_or_lifetime(src: str, idx: int) -> int:
+    """Advance past a Rust char literal ('x', '\\n') or lifetime ('a, '_)."""
+    n = len(src)
+    if idx + 1 >= n:
+        return idx + 1
+    nxt = src[idx + 1]
+    if nxt == "\\":
+        pos = idx + 2
+        while pos < n:
+            if src[pos] == "\\":
+                pos += 2
+            elif src[pos] == "'":
+                return pos + 1
+            elif src[pos] == "\n":
+                return pos
+            else:
+                pos += 1
+        return n
+    if idx + 2 < n and src[idx + 2] == "'" and nxt != "'":
+        return idx + 3
+    return idx + 1
+
+
+def _scan_rs_balanced(src: str, idx: int, open_ch: str, close_ch: str) -> int:
+    """Advance past balanced Rust delimiters starting at open_ch."""
+    n = len(src)
+    depth = 0
+    while idx < n:
+        ch = src[idx]
+        if ch in ("r", "b"):
+            matched, next_pos = _scan_rs_raw_string(src, idx)
+            if matched:
+                idx = next_pos
+                continue
+        if ch == '"':
+            idx = _scan_string(src, idx)
+        elif ch == "'":
+            idx = _scan_rs_char_or_lifetime(src, idx)
+        elif src.startswith("//", idx):
+            nl = src.find("\n", idx + 2)
+            idx = n if nl == -1 else nl + 1
+        elif src.startswith("/*", idx):
+            idx = _skip_rs_ws_and_comments(src, idx)
+        elif ch == open_ch:
+            depth += 1
+            idx += 1
+        elif ch == close_ch:
+            depth -= 1
+            idx += 1
+            if depth <= 0:
+                return idx
+        else:
+            idx += 1
+    return n
+
+
+def _scan_rs_to_semicolon_or_brace(src: str, idx: int) -> tuple[int, str]:
+    """Scan a Rust item header/statement until top-level '{' or ';'."""
+    n = len(src)
+    paren = 0
+    bracket = 0
+    angle = 0
+
+    while idx < n:
+        ch = src[idx]
+        if ch in ("r", "b"):
+            matched, next_pos = _scan_rs_raw_string(src, idx)
+            if matched:
+                idx = next_pos
+                continue
+        if ch == '"':
+            idx = _scan_string(src, idx)
+        elif ch == "'":
+            idx = _scan_rs_char_or_lifetime(src, idx)
+        elif src.startswith("//", idx):
+            nl = src.find("\n", idx + 2)
+            idx = n if nl == -1 else nl + 1
+        elif src.startswith("/*", idx):
+            idx = _skip_rs_ws_and_comments(src, idx)
+        elif ch == "(":
+            paren += 1
+            idx += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+            idx += 1
+        elif ch == "[":
+            bracket += 1
+            idx += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+            idx += 1
+        elif ch == "<":
+            angle += 1
+            idx += 1
+        elif ch == ">":
+            if not (idx > 0 and src[idx - 1] in ("=", "-")):
+                angle = max(0, angle - 1)
+            idx += 1
+        elif paren == 0 and bracket == 0 and angle == 0:
+            if ch == "{":
+                return idx, "{"
+            if ch == ";":
+                return idx + 1, ";"
+            idx += 1
+        else:
+            idx += 1
+    return n, ""
+
+
+def _consume_rs_visibility_and_mods(
+    src: str,
+    idx: int,
+) -> tuple[bool, str, int]:
+    """Consume optional Rust visibility and fn/item modifiers starting at idx.
+
+    Returns (is_pub, next_keyword, after_keyword_idx).
+    """
+    n = len(src)
+    is_pub = False
+
+    while idx < n:
+        idx = _skip_rs_ws_and_comments(src, idx)
+        if idx >= n or not _is_ident_start(src[idx]):
+            return is_pub, "", idx
+        kw, after_kw = _read_ident(src, idx)
+
+        if kw == "pub":
+            is_pub = True
+            nxt = _skip_rs_ws_and_comments(src, after_kw)
+            if nxt < n and src[nxt] == "(":
+                after_kw = _scan_rs_balanced(src, nxt, "(", ")")
+            idx = after_kw
+            continue
+
+        if kw in ("unsafe", "async", "const"):
+            nxt = _skip_rs_ws_and_comments(src, after_kw)
+            nxt_kw, _ = _read_ident(src, nxt)
+            if kw == "const" and nxt_kw not in ("fn", "unsafe", "extern"):
+                return is_pub, kw, after_kw
+            idx = after_kw
+            continue
+
+        if kw == "extern":
+            nxt = _skip_rs_ws_and_comments(src, after_kw)
+            if nxt < n and src[nxt] == '"':
+                after_kw = _scan_string(src, nxt)
+            idx = after_kw
+            continue
+
+        return is_pub, kw, after_kw
+
+    return is_pub, "", n
+
+
+def _extract_rs_block_members(body_src: str) -> tuple[list[str], bool]:
+    """Extract method signatures and associated items inside a Rust impl or trait block."""
+    members: list[str] = []
+    has_tauri = False
+    idx = 0
+    n = len(body_src)
+    pending_attrs: list[str] = []
+
+    while idx < n:
+        idx = _skip_rs_ws_and_comments(body_src, idx)
+        if idx >= n:
+            break
+
+        if body_src.startswith("#[", idx):
+            attr_end = _scan_rs_balanced(body_src, idx + 1, "[", "]")
+            attr_text = " ".join(body_src[idx:attr_end].split())
+            pending_attrs.append(attr_text)
+            if _TAURI_CMD_RE.search(attr_text):
+                has_tauri = True
+            idx = attr_end
+            continue
+
+        item_start = idx
+        _, kw, after_kw = _consume_rs_visibility_and_mods(body_src, idx)
+
+        if kw == "fn":
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(body_src, after_kw)
+            if delim == "{":
+                sig = " ".join(body_src[item_start:end_pos].split())
+                for attr in pending_attrs:
+                    members.append(f"  {attr}")
+                members.append(f"  {sig} {{ /* ... */ }}")
+                idx = _scan_rs_balanced(body_src, end_pos, "{", "}")
+            elif delim == ";":
+                sig = " ".join(body_src[item_start:end_pos].split())
+                for attr in pending_attrs:
+                    members.append(f"  {attr}")
+                members.append(f"  {sig}")
+                idx = end_pos
+            else:
+                idx = end_pos
+            pending_attrs = []
+            continue
+
+        if kw in ("type", "const"):
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(body_src, after_kw)
+            if delim == ";":
+                decl = " ".join(body_src[item_start:end_pos].split())
+                for attr in pending_attrs:
+                    members.append(f"  {attr}")
+                members.append(f"  {decl}")
+                idx = end_pos
+            elif delim == "{":
+                idx = _scan_rs_balanced(body_src, end_pos, "{", "}")
+            else:
+                idx = end_pos
+            pending_attrs = []
+            continue
+
+        # Skip unrecognized statement or block
+        end_pos, delim = _scan_rs_to_semicolon_or_brace(body_src, max(idx + 1, after_kw))
+        idx = _scan_rs_balanced(body_src, end_pos, "{", "}") if delim == "{" else end_pos
+        pending_attrs = []
+
+    return members, has_tauri
+
+
+def extract_rust_skeleton_with_tags(source: str) -> tuple[str, list[str]]:
+    """Extract Rust structs, enums, traits, impls, pub fns, and Tauri commands."""
+    blocks: list[str] = []
+    tags: list[str] = []
+    idx = 0
+    n = len(source)
+    pending_attrs: list[str] = []
+
+    while idx < n:
+        idx = _skip_rs_ws_and_comments(source, idx)
+        if idx >= n:
+            break
+
+        if source.startswith("#![", idx):
+            idx = _scan_rs_balanced(source, idx + 2, "[", "]")
+            continue
+
+        if source.startswith("#[", idx):
+            attr_end = _scan_rs_balanced(source, idx + 1, "[", "]")
+            attr_text = " ".join(source[idx:attr_end].split())
+            pending_attrs.append(attr_text)
+            if _TAURI_CMD_RE.search(attr_text):
+                _add_tag(tags, "[Tauri Commands]")
+            idx = attr_end
+            continue
+
+        item_start = idx
+        is_pub, kw, after_kw = _consume_rs_visibility_and_mods(source, idx)
+
+        if kw in ("struct", "enum"):
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(source, after_kw)
+            if delim == "{":
+                body_end = _scan_rs_balanced(source, end_pos, "{", "}")
+                item_text = source[item_start:body_end].strip()
+                idx = body_end
+            elif delim == ";":
+                item_text = source[item_start:end_pos].strip()
+                idx = end_pos
+            else:
+                item_text = ""
+                idx = end_pos
+            if item_text:
+                prefix = "\n".join(pending_attrs)
+                blocks.append(f"{prefix}\n{item_text}" if prefix else item_text)
+            pending_attrs = []
+            continue
+
+        if kw in ("trait", "impl"):
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(source, after_kw)
+            if delim == "{":
+                header = " ".join(source[item_start:end_pos].split())
+                body_end = _scan_rs_balanced(source, end_pos, "{", "}")
+                body_inner = source[end_pos + 1 : body_end - 1]
+                members, has_tauri = _extract_rs_block_members(body_inner)
+                if has_tauri:
+                    _add_tag(tags, "[Tauri Commands]")
+                prefix = "\n".join(pending_attrs)
+                if members:
+                    rendered = f"{header} {{\n" + "\n".join(members) + "\n}}"
+                else:
+                    rendered = f"{header} {{}}"
+                blocks.append(f"{prefix}\n{rendered}" if prefix else rendered)
+                idx = body_end
+            else:
+                idx = end_pos
+            pending_attrs = []
+            continue
+
+        if kw == "fn":
+            has_tauri_cmd = any(_TAURI_CMD_RE.search(a) for a in pending_attrs)
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(source, after_kw)
+            if is_pub or has_tauri_cmd:
+                sig = " ".join(source[item_start:end_pos].split())
+                prefix = "\n".join(pending_attrs)
+                if delim == "{":
+                    rendered = f"{sig} {{ /* ... */ }}"
+                    idx = _scan_rs_balanced(source, end_pos, "{", "}")
+                else:
+                    rendered = sig
+                    idx = end_pos
+                blocks.append(f"{prefix}\n{rendered}" if prefix else rendered)
+            else:
+                idx = _scan_rs_balanced(source, end_pos, "{", "}") if delim == "{" else end_pos
+            pending_attrs = []
+            continue
+
+        if kw in ("type", "const", "static"):
+            end_pos, delim = _scan_rs_to_semicolon_or_brace(source, after_kw)
+            if is_pub and delim == ";":
+                decl = " ".join(source[item_start:end_pos].split())
+                prefix = "\n".join(pending_attrs)
+                blocks.append(f"{prefix}\n{decl}" if prefix else decl)
+                idx = end_pos
+            else:
+                idx = _scan_rs_balanced(source, end_pos, "{", "}") if delim == "{" else end_pos
+            pending_attrs = []
+            continue
+
+        # Skip other items (use, mod, macro invocations, etc.)
+        end_pos, delim = _scan_rs_to_semicolon_or_brace(source, max(idx + 1, after_kw))
+        idx = _scan_rs_balanced(source, end_pos, "{", "}") if delim == "{" else end_pos
+        pending_attrs = []
+
+    return "\n\n".join(blocks), tags
+
+
+def extract_rust_skeleton(source: str) -> str:
+    """Extract structural skeleton for a Rust (.rs) source file."""
+    skeleton, _ = extract_rust_skeleton_with_tags(source)
+    return skeleton
+
+
+# ---------------------------------------------------------------------------
+# Framework path detectors & language filter helpers
+# ---------------------------------------------------------------------------
+
+
+def _detect_nextjs_tags(rel_path: str, file_path: Path) -> list[str]:
+    """Detect Next.js App Router special files and resolve their URL route path."""
+    stem = file_path.stem.lower()
+    label = _NEXTJS_SPECIAL_STEMS.get(stem)
+    if label is None:
+        return []
+
+    if stem == "middleware":
+        return [f"[{label}]"]
+
+    rel_parts = rel_path.split("/")
+    route_dirs: list[str] | None = None
+    if "app" in rel_parts[:-1]:
+        app_idx = rel_parts[:-1].index("app")
+        route_dirs = rel_parts[app_idx + 1 : -1]
+    else:
+        abs_parts = file_path.resolve().parts[:-1]
+        if "app" in abs_parts:
+            last_app = len(abs_parts) - 1 - abs_parts[::-1].index("app")
+            route_dirs = list(abs_parts[last_app + 1 :])
+
+    if route_dirs is None:
+        return []
+
+    filtered = [
+        seg
+        for seg in route_dirs
+        if not (seg.startswith("(") and seg.endswith(")")) and not seg.startswith("@")
+    ]
+    resolved_route = "/" + "/".join(filtered) if filtered else "/"
+    return [f"[{label}: {resolved_route}]"]
+
+
+def parse_lang_filter(raw_lang: str) -> frozenset[str]:
+    """Parse --lang comma-separated aliases into a set of extensions.
+
+    Raises ValueError on unknown or empty language tokens.
+    """
+    tokens = [tok.strip().lower().lstrip(".") for tok in raw_lang.split(",")]
+    if not tokens or any(not tok for tok in tokens):
+        raise ValueError(
+            "Empty language token in --lang. "
+            "Supported: py, python, ts, tsx, typescript, js, jsx, javascript, rs, rust."
+        )
+
+    exts: set[str] = set()
+    unknown: list[str] = []
+    for tok in tokens:
+        mapped = LANG_ALIASES.get(tok)
+        if mapped is None:
+            unknown.append(tok)
+        else:
+            exts.update(mapped)
+
+    if unknown:
+        raise ValueError(
+            f"Unknown language filter(s): {', '.join(unknown)}. "
+            "Supported: py, python, ts, tsx, typescript, js, jsx, javascript, rs, rust."
+        )
+    return frozenset(exts)
+
+
+def _extract_file_skeleton(
+    file_path: Path,
+    rel_path: str = "",
+) -> tuple[str, int, str | None, list[str]]:
+    """Read a single file and extract its structural skeleton and framework tags.
+
+    Returns (skeleton_text, raw_char_count, error_comment, tags).
     """
     try:
         source = file_path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError) as exc:
-        return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->"
+        return "", 0, f"<!-- Skipped ({type(exc).__name__}): {exc} -->", []
 
     raw_chars = len(source)
     ext = file_path.suffix.lower()
 
     if ext in PYTHON_EXTENSIONS:
         try:
-            skeleton = extract_python_skeleton(source)
+            skeleton, tags = extract_python_skeleton_with_tags(source)
         except SyntaxError as exc:
             msg = exc.msg or "invalid syntax"
             loc = f"line {exc.lineno}" if exc.lineno else "unknown line"
-            return "", raw_chars, f"<!-- SyntaxError: {msg} ({loc}) -->"
-        return skeleton, raw_chars, None
+            return "", raw_chars, f"<!-- SyntaxError: {msg} ({loc}) -->", []
+        return skeleton, raw_chars, None, tags
 
     if ext in TS_JS_EXTENSIONS:
         skeleton = extract_ts_js_skeleton(source)
-        return skeleton, raw_chars, None
+        tags = _detect_nextjs_tags(rel_path or file_path.name, file_path)
+        return skeleton, raw_chars, None, tags
 
-    return "", raw_chars, None
+    if ext in RUST_EXTENSIONS:
+        skeleton, tags = extract_rust_skeleton_with_tags(source)
+        return skeleton, raw_chars, None, tags
+
+    return "", raw_chars, None, []
 
 
-def _iter_source_files(root: Path) -> Iterator[Path]:
+def _iter_source_files(
+    root: Path,
+    allowed_extensions: frozenset[str] | None = None,
+) -> Iterator[Path]:
     """Generator yielding supported source files while pruning ignored directories."""
+    active_exts = (
+        allowed_extensions if allowed_extensions is not None else SUPPORTED_EXTENSIONS
+    )
     if root.is_file():
-        if root.suffix.lower() in SUPPORTED_EXTENSIONS:
+        if root.suffix.lower() in active_exts:
             yield root
         return
 
@@ -945,7 +1564,7 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
         )
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
-            if fpath.suffix.lower() in SUPPORTED_EXTENSIONS:
+            if fpath.suffix.lower() in active_exts:
                 yield fpath
 
 
@@ -956,6 +1575,7 @@ def run_extraction(
     out: TextIO | None = None,
     err: TextIO | None = None,
     show_stats: bool = False,
+    allowed_extensions: frozenset[str] | None = None,
 ) -> tuple[int, int, int]:
     """Stream skeleton extraction for target path and return (files, raw_chars, diet_chars)."""
     stdout = out if out is not None else sys.stdout
@@ -979,7 +1599,7 @@ def run_extraction(
 
     is_single_file = target.is_file()
 
-    for fpath in _iter_source_files(target):
+    for fpath in _iter_source_files(target, allowed_extensions):
         if file_count >= max_files:
             break
 
@@ -991,13 +1611,19 @@ def run_extraction(
         )
         lang = LANG_BY_EXT.get(fpath.suffix.lower(), "")
 
-        skeleton, file_raw_chars, error_comment = _extract_file_skeleton(fpath)
+        skeleton, file_raw_chars, error_comment, tags = _extract_file_skeleton(
+            fpath,
+            rel_path,
+        )
         raw_chars += file_raw_chars
+        tag_suffix = (" " + " ".join(tags)) if tags else ""
 
         if error_comment is not None:
-            emit(f"\n## `{rel_path}`\n{error_comment}\n")
+            emit(f"\n## `{rel_path}`{tag_suffix}\n{error_comment}\n")
         elif skeleton.strip():
-            emit(f"\n## `{rel_path}`\n```{lang}\n{skeleton}\n```\n")
+            emit(f"\n## `{rel_path}`{tag_suffix}\n```{lang}\n{skeleton}\n```\n")
+        elif tags:
+            emit(f"\n## `{rel_path}`{tag_suffix}\n")
 
     if show_stats:
         raw_tokens = raw_chars // 4
@@ -1036,6 +1662,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of source files to process (default: 150).",
     )
     parser.add_argument(
+        "--lang",
+        type=str,
+        default=None,
+        help="Comma-separated language filters (e.g. py,ts,rs or python,rust).",
+    )
+    parser.add_argument(
         "--stats",
         action="store_true",
         help="Print token compression statistics to stderr.",
@@ -1051,10 +1683,20 @@ def main(argv: list[str] | None = None) -> int:
     if not target.exists():
         sys.stderr.write(f"[Hydrogen] Error: target '{target.as_posix()}' does not exist.\n")
         return 1
+
+    allowed_extensions: frozenset[str] | None = None
+    if args.lang is not None:
+        try:
+            allowed_extensions = parse_lang_filter(args.lang)
+        except ValueError as exc:
+            sys.stderr.write(f"[Hydrogen] Error: {exc}\n")
+            return 2
+
     run_extraction(
         target,
         max_files=max(0, args.max_files),
         show_stats=args.stats,
+        allowed_extensions=allowed_extensions,
     )
     return 0
 
