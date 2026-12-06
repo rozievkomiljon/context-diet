@@ -20,9 +20,14 @@ from context_diet.core.symbols import collect_symbol_matches
 from context_diet.models import DEFAULT_MAX_FILES, DEFAULT_MAX_TOKENS
 
 try:
-    from mcp.server.fastmcp import FastMCP
-except ImportError:  # pragma: no cover - optional dependency
-    FastMCP = None  # type: ignore[assignment,misc]
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # pragma: no cover - optional dependency / mcp 1.x fallback
+    try:
+        from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
+    except ImportError:
+        MCPServer = None  # type: ignore[assignment,misc]
+
+FastMCP = MCPServer
 
 MAX_ALLOWED_TOKENS = 200_000
 MAX_ALLOWED_FILES = 2_000
@@ -268,7 +273,7 @@ TOOL_SPECS: tuple[tuple[str, Callable[..., str]], ...] = (
 
 
 def create_mcp_server(server_factory: Any = None) -> Any:
-    """Create and configure the `context-diet` FastMCP server."""
+    """Create and configure the `context-diet` MCP server (supports mcp 2.x and 1.x)."""
     factory = server_factory if server_factory is not None else FastMCP
     if factory is None:
         raise RuntimeError(

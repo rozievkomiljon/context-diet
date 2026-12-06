@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+REQUIRES_LIVE_MCP = os.environ.get("CONTEXT_DIET_REQUIRE_MCP") == "1"
+HAS_MCP_SDK = importlib.util.find_spec("mcp") is not None
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -165,6 +172,182 @@ class TestMCPAdapterIntegration(unittest.TestCase):
             self.assertEqual(mcp_server.main(), 1)
 
         # Core CLI still works cleanly without mcp installed
+        cli_proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "extract_skeleton.py"), "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_proc.returncode, 0)
+        self.assertEqual(cli_proc.stdout.strip(), "context-diet 2.0.0")
+
+
+def _extract_mcp_text(result: object) -> str:
+    content = getattr(result, "content", None) or []
+    parts = [getattr(item, "text", "") for item in content if getattr(item, "text", None)]
+    return "\n".join(parts)
+
+
+class TestRealMCPSDKIntegration(unittest.TestCase):
+    """End-to-end stdio integration tests using the actual installed MCP Python SDK."""
+
+    def _resolve_mcp_server_command(self) -> list[str]:
+        scripts_dir = Path(sys.executable).parent
+        exe_names = ["context-diet-mcp.exe", "context-diet-mcp"] if os.name == "nt" else ["context-diet-mcp"]
+        for name in exe_names:
+            candidate = scripts_dir / name
+            if candidate.is_file():
+                return [str(candidate)]
+        on_path = shutil.which("context-diet-mcp")
+        if on_path:
+            return [on_path]
+        return []
+
+    def test_real_mcp_stdio_session_all_tools_and_errors(self) -> None:
+        if not HAS_MCP_SDK:
+            if REQUIRES_LIVE_MCP:
+                self.fail("CONTEXT_DIET_REQUIRE_MCP=1 is set, but 'mcp' SDK is not installed.")
+            self.skipTest("Optional 'mcp' SDK not installed; install context-diet[mcp] to run live MCP stdio tests.")
+
+        server_cmd = self._resolve_mcp_server_command()
+        if not server_cmd:
+            self.fail(
+                "MCP SDK is installed but 'context-diet-mcp' console script was not found. "
+                "Install the package in this environment with `pip install .[mcp]`."
+            )
+
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        async def _exercise_session(repo_root: Path) -> None:
+            server_params = StdioServerParameters(
+                command=server_cmd[0],
+                args=server_cmd[1:],
+                cwd=str(REPO_ROOT),
+            )
+            async with stdio_client(server_params) as (read_stream, write_stream):
+                async with ClientSession(read_stream, write_stream) as session:
+                    init_result = await session.initialize()
+                    server_info = getattr(init_result, "server_info", None) or getattr(
+                        init_result, "serverInfo", None
+                    )
+                    self.assertIsNotNone(server_info)
+                    self.assertEqual(server_info.name, "context-diet")
+
+                    listed = await session.list_tools()
+                    discovered_names = {tool.name for tool in listed.tools}
+                    expected_tools = {
+                        "analyze_repository",
+                        "build_context_pack",
+                        "get_symbol_context",
+                        "get_dependencies",
+                        "get_change_impact",
+                        "explain_selection",
+                    }
+                    self.assertEqual(discovered_names, expected_tools)
+
+                    # 1. analyze_repository
+                    r_repo = await session.call_tool("analyze_repository", {"path": str(repo_root)})
+                    self.assertFalse(r_repo.is_error)
+                    repo_payload = json.loads(_extract_mcp_text(r_repo))
+                    self.assertTrue(repo_payload["ok"])
+                    self.assertIn("core/auth.py", repo_payload["overview_tree"])
+                    self.assertEqual(repo_payload["manifest"]["schema_version"], "2.0")
+
+                    # 2. build_context_pack
+                    r_pack = await session.call_tool(
+                        "build_context_pack",
+                        {
+                            "path": str(repo_root),
+                            "task": "Fix password verification bug",
+                            "max_tokens": 5000,
+                        },
+                    )
+                    self.assertFalse(r_pack.is_error)
+                    pack_payload = json.loads(_extract_mcp_text(r_pack))
+                    self.assertEqual(pack_payload["meta"]["task"], "Fix password verification bug")
+                    self.assertEqual(pack_payload["files"][0]["path"], "core/auth.py")
+
+                    # 3. get_symbol_context
+                    r_sym = await session.call_tool(
+                        "get_symbol_context",
+                        {"path": str(repo_root), "symbol": "AuthManager.verify_password"},
+                    )
+                    self.assertFalse(r_sym.is_error)
+                    sym_payload = json.loads(_extract_mcp_text(r_sym))
+                    self.assertTrue(sym_payload["ok"])
+                    self.assertEqual(sym_payload["matches_count"], 1)
+                    self.assertIn("return len(raw) >= 8", sym_payload["matches"][0]["code"])
+
+                    # 4. get_dependencies
+                    r_dep = await session.call_tool(
+                        "get_dependencies",
+                        {"path": str(repo_root), "target_file": "core/auth.py"},
+                    )
+                    self.assertFalse(r_dep.is_error)
+                    dep_payload = json.loads(_extract_mcp_text(r_dep))
+                    self.assertTrue(dep_payload["ok"])
+                    self.assertEqual(dep_payload["imported_by"], [{"path": "api.py", "depth": 1}])
+
+                    # 5. get_change_impact
+                    r_chg = await session.call_tool("get_change_impact", {"path": str(repo_root)})
+                    self.assertFalse(r_chg.is_error)
+                    chg_payload = json.loads(_extract_mcp_text(r_chg))
+                    self.assertTrue(chg_payload["ok"])
+                    self.assertEqual(chg_payload["changed_files"], [])
+                    self.assertIsNotNone(chg_payload["warning"])
+
+                    # 6. explain_selection
+                    r_exp = await session.call_tool(
+                        "explain_selection",
+                        {
+                            "path": str(repo_root),
+                            "task": "Fix password verification bug",
+                            "paths": ["core/auth.py"],
+                        },
+                    )
+                    self.assertFalse(r_exp.is_error)
+                    exp_payload = json.loads(_extract_mcp_text(r_exp))
+                    self.assertTrue(exp_payload["ok"])
+                    self.assertEqual(exp_payload["manifest"]["selected"][0]["path"], "core/auth.py")
+
+                    # Invalid inputs and error handling
+                    bad_repo = await session.call_tool(
+                        "analyze_repository", {"path": str(repo_root / "missing_dir_xyz")}
+                    )
+                    bad_repo_payload = json.loads(_extract_mcp_text(bad_repo))
+                    self.assertFalse(bad_repo_payload["ok"])
+                    self.assertIn("does not exist", bad_repo_payload["error"])
+
+                    bad_task = await session.call_tool(
+                        "build_context_pack", {"path": str(repo_root), "task": "   "}
+                    )
+                    bad_task_payload = json.loads(_extract_mcp_text(bad_task))
+                    self.assertFalse(bad_task_payload["ok"])
+
+                    bad_sym = await session.call_tool(
+                        "get_symbol_context", {"path": str(repo_root), "symbol": "NoSuchSymbolXYZ"}
+                    )
+                    bad_sym_payload = json.loads(_extract_mcp_text(bad_sym))
+                    self.assertFalse(bad_sym_payload["ok"])
+
+                    bad_dep = await session.call_tool(
+                        "get_dependencies", {"path": str(repo_root), "target_file": "missing_file.py"}
+                    )
+                    bad_dep_payload = json.loads(_extract_mcp_text(bad_dep))
+                    self.assertFalse(bad_dep_payload["ok"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            TestMCPAdapterIntegration()._create_sample_repo(repo_root)
+            before_files = sorted(p.relative_to(repo_root).as_posix() for p in repo_root.rglob("*"))
+
+            asyncio.run(_exercise_session(repo_root))
+
+            after_files = sorted(p.relative_to(repo_root).as_posix() for p in repo_root.rglob("*"))
+            self.assertEqual(before_files, after_files)
+
+        # CLI continues to work normally with MCP installed too
         cli_proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "extract_skeleton.py"), "--version"],
             capture_output=True,
