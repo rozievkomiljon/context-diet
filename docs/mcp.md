@@ -4,11 +4,16 @@ Context Diet exposes a local-first **Model Context Protocol (MCP)** server over 
 
 ## Installation
 
-Core Context Diet requires **zero runtime dependencies**. To enable the MCP server adapter:
+Core Context Diet requires **zero runtime dependencies**. To enable the MCP server adapter (compatible with `mcp 1.x` and `mcp 2.x`):
 
 ```bash
+# Install from GitHub:
+pip install "context-diet[mcp] @ git+https://github.com/rozievkomiljon/context-diet.git"
+
+# Or after PyPI publication:
 pip install "context-diet[mcp]"
-# or with uv
+
+# Or with uv:
 uv tool install --with mcp git+https://github.com/rozievkomiljon/context-diet.git
 ```
 

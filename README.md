@@ -52,6 +52,10 @@ pipx install git+https://github.com/rozievkomiljon/context-diet.git
 ### Optional MCP Server (`context-diet[mcp]`)
 
 ```bash
+# Install from GitHub (pre-PyPI):
+pip install "context-diet[mcp] @ git+https://github.com/rozievkomiljon/context-diet.git"
+
+# Or after PyPI publication:
 pip install "context-diet[mcp]"
 ```
 

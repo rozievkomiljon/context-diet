@@ -17,7 +17,7 @@ Use **Context Diet** before reading multiple full source files. It runs complete
   ```bash
   uv tool install git+https://github.com/rozievkomiljon/context-diet.git
   # or with MCP support:
-  pip install "context-diet[mcp]"
+  pip install "context-diet[mcp] @ git+https://github.com/rozievkomiljon/context-diet.git"
   ```
 
 ## Recommended Task-Aware Workflows

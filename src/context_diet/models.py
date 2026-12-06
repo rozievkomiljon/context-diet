@@ -17,7 +17,8 @@ DEFAULT_MAX_FILES = 150
 DEFAULT_MAX_TOKENS = 12000
 MAX_FILE_BYTES = 1_048_576
 MAX_PREVIEW_LEN = 70
-LOCAL_CACHE_FILENAME = ".hydrogen_cache.json"
+LOCAL_CACHE_FILENAME = ".context_diet_cache.json"
+LEGACY_LOCAL_CACHE_FILENAME = ".hydrogen_cache.json"
 
 IGNORED_DIRS: frozenset[str] = frozenset({
     ".git",

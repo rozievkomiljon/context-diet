@@ -28,6 +28,7 @@ from context_diet.core.parsers.typescript import (
 from context_diet.models import (
     IGNORED_DIRS,
     LANG_BY_EXT,
+    LEGACY_LOCAL_CACHE_FILENAME,
     LOCAL_CACHE_FILENAME,
     MAX_FILE_BYTES,
     PARSER_VERSION,
@@ -43,7 +44,7 @@ from context_diet.models import (
 
 CACHE_IGNORE_NAMES: frozenset[str] = frozenset({
     LOCAL_CACHE_FILENAME,
-    ".context_diet_cache.json",
+    LEGACY_LOCAL_CACHE_FILENAME,
 })
 
 
@@ -338,17 +339,28 @@ def resolve_cache_path(target: Path, *, local_cache: bool) -> Path:
 
 
 def load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
-    """Load cache entries if cache exists and matches PARSER_VERSION."""
-    if not cache_path.is_file():
-        return {}
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict) or data.get("version") != PARSER_VERSION:
-        return {}
-    entries = data.get("entries")
-    return entries if isinstance(entries, dict) else {}
+    """Load cache entries if cache exists and matches PARSER_VERSION.
+
+    When using `--local-cache`, falls back read-only to `.hydrogen_cache.json`
+    if `.context_diet_cache.json` does not yet exist, without modifying or
+    deleting legacy cache files.
+    """
+    candidates = [cache_path]
+    if cache_path.name == LOCAL_CACHE_FILENAME:
+        candidates.append(cache_path.with_name(LEGACY_LOCAL_CACHE_FILENAME))
+
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and data.get("version") == PARSER_VERSION:
+            entries = data.get("entries")
+            if isinstance(entries, dict):
+                return entries
+    return {}
 
 
 def save_cache_atomic(cache_path: Path, entries: dict[str, dict[str, Any]]) -> None:

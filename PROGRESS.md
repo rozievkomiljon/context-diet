@@ -13,12 +13,16 @@
 - **Phase 3 — MCP Server & Agent Integrations (`20d8bef`)**:
   - Ixtiyoriy `stdio` MCP adapter (`src/context_diet/adapters/mcp_server.py`, `pip install "context-diet[mcp]"`) va 6 ta MCP vositasi (`analyze_repository`, `build_context_pack`, `get_symbol_context`, `get_dependencies`, `get_change_impact`, `explain_selection`).
   - `docs/mcp.md`, yangilangan `SKILL.md` va `tests/test_v2_mcp.py`.
-- **Phase 4 — Benchmarks, Documentation, CI & PR**:
+- **Phase 4 — Benchmarks, Documentation, CI & PR (`2ef3bf4`)**:
   - `benchmarks/fixtures/` (Django, Next.js, Tauri), `benchmarks/run_benchmarks.py`, `examples/demo.py`.
   - To'liq `README.md`, `docs/architecture.md`, `docs/benchmarks.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, GitHub issue shablonlari va yangilangan CI.
+- **PR Release Readiness Fix**:
+  - `pyproject.toml` (`setuptools>=68.0`, `wheel`) va `.github/workflows/ci.yml` PEP 517 izolyatsiyalangan wheel yig'ish, toza `venv` o'rnatish hamda alohida `mcp-integration` CI job'iga yangilandi.
+  - `mcp_server.py` `mcp 2.x` (`MCPServer`) va `mcp 1.x` (`FastMCP`) SDK'lari bilan moslashtirildi; haqiqiy `stdio` MCP SDK integratsion testi qo'shildi (`tests/test_v2_mcp.py`).
+  - `--local-cache` standart fayli `.context_diet_cache.json` ga o'tkazildi, mavjud `.hydrogen_cache.json` fayllarni o'zgartirmasdan read-only fallback qo'llab-quvvatlandi.
 
 ## Jarayonda
-- Yakuniy to'liq testlar, paket yig'ish tekshiruvi, feature branch'ni push qilish va `main` ga PR ochish (merge qilmasdan).
+- To'liq lokal tekshiruvlar va GitHub Actions CI yashil holatga o'tishini tasdiqlash.
 
 ## Keyingi qadamlar
 - PR ko'rib chiqilishi (`feat/context-diet-2-platform` -> `main`).
