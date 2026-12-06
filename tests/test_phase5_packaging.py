@@ -1,4 +1,4 @@
-"""Phase 5 unit tests: package entrypoints, pyproject.toml, and SKILL.md release checks."""
+"""Packaging, CLI entrypoint, and release metadata unit tests."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "extract_skeleton.py"
 
 
 class TestPackageEntrypoints(unittest.TestCase):
-    """Tests for `python -m hydrogen` parity with standalone `scripts/extract_skeleton.py`."""
+    """Tests for `python -m context_diet` parity with standalone `scripts/extract_skeleton.py`."""
 
     def _module_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -33,7 +33,7 @@ class TestPackageEntrypoints(unittest.TestCase):
     def test_module_version_flag(self) -> None:
         for args in (["--version"], [".", "--version"]):
             proc = subprocess.run(
-                [sys.executable, "-m", "hydrogen", *args],
+                [sys.executable, "-m", "context_diet", *args],
                 cwd=str(REPO_ROOT),
                 env=self._module_env(),
                 capture_output=True,
@@ -41,7 +41,20 @@ class TestPackageEntrypoints(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "hydrogen 1.0.0")
+            self.assertEqual(proc.stdout.strip(), "context-diet 2.0.0")
+
+    def test_deprecated_hydrogen_alias_still_works_with_warning(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-m", "hydrogen", "--version"],
+            cwd=str(REPO_ROOT),
+            env=self._module_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "context-diet 2.0.0")
+        self.assertIn("deprecated", proc.stderr.lower())
 
     def test_module_and_standalone_script_produce_identical_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,7 +73,7 @@ class TestPackageEntrypoints(unittest.TestCase):
             )
 
             mod_proc = subprocess.run(
-                [sys.executable, "-m", "hydrogen", str(root), "--format", "markdown", "--no-cache"],
+                [sys.executable, "-m", "context_diet", str(root), "--format", "markdown", "--no-cache"],
                 cwd=str(REPO_ROOT),
                 env=self._module_env(),
                 capture_output=True,
@@ -92,11 +105,13 @@ class TestReleaseMetadata(unittest.TestCase):
 
         data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
         project = data["project"]
-        self.assertEqual(project["version"], "1.0.0")
+        self.assertEqual(project["name"], "context-diet")
+        self.assertEqual(project["version"], "2.0.0")
         self.assertEqual(project["requires-python"], ">=3.10")
         self.assertEqual(project["dependencies"], [])
+        self.assertIn("mcp", project["optional-dependencies"])
+        self.assertEqual(project["scripts"]["context-diet"], "context_diet.adapters.cli:main")
         self.assertEqual(project["scripts"]["hydrogen"], "hydrogen.cli:main")
-        self.assertEqual(project["scripts"]["context-diet"], "hydrogen.cli:main")
 
     def test_skill_md_frontmatter(self) -> None:
         skill_path = REPO_ROOT / "SKILL.md"
@@ -105,7 +120,7 @@ class TestReleaseMetadata(unittest.TestCase):
         end_idx = text.find("\n---\n", 4)
         self.assertNotEqual(end_idx, -1, msg="SKILL.md missing closing YAML frontmatter")
         frontmatter = text[4:end_idx]
-        self.assertIn("name: hydrogen", frontmatter)
+        self.assertIn("name: context-diet", frontmatter)
         self.assertIn("description:", frontmatter)
 
 

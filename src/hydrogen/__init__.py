@@ -1,6 +1,7 @@
-"""Hydrogen: zero-dependency AST & structural skeleton extractor."""
+"""Deprecated backward-compatibility alias for `context_diet`."""
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
+from context_diet import __version__
+
 __all__ = ["__version__"]

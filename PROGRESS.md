@@ -1,23 +1,33 @@
 # PROGRESS
 
 ## Maqsad
-**Hydrogen** (`rozievkomiljon/context-diet`) — Python 3.10+ standart kutubxonasiga asoslangan, nol tashqi bog'liqlikka ega AST va strukturaviy skelet ajratuvchi CLI hamda universal AI Agent Skill (`SKILL.md`) tizimi.
+**Context Diet 2.0** (`rozievkomiljon/context-diet`) — AI kodlash agentlari uchun mahalliy, deterministik, nol yadroviy bog'liqlikka ega Context Intelligence Platform (CLI, Agent Skill va ixtiyoriy MCP server).
 
 ## Bajarildi
-- **v1.0.0 (Phase 1–5)** (`7447768`, teg `v1.0.0`):
-  - Python AST, TS/JS va Rust (`.rs`) skelet skanerlari, framework teglari (Django, DRF, FastAPI, Next.js App Router, Tauri), `.gitignore` parseri, `score_file`, `--focus`, `--max-tokens`, inkremental SHA-256 kesh, `markdown`/`json`/`tree` formatlari, `src/hydrogen/` paketi, `pyproject.toml`, MIT `LICENSE` va GitHub Actions CI.
-- **v2.0.0 — Part A**:
-  - **Jarrohlik simbol kesimi (`--symbol <name>`)**: Python AST (`decorator_list` bilan aniq `lineno`..`end_lineno`) hamda TS/JS va Rust qavs chuqurligiga asoslangan qator oralig'i (`L{start}-L{end}`) kesimi (`Class.method` va oddiy simbollar, `markdown` va `json` formatlarida).
-  - **Import va portlash-radiusi grafi (`--deps [target_path]`)**: Python (`import`, `from ... import`, nisbiy `.`/`..`), TS/JS (`import ... from`, `require`, `@/` aliaslar) va Rust (`mod`, `use crate::...`) uchun to'g'ridan-to'g'ri bog'liqliklar (`depends_on`) va BFS transzitiv teskari bog'liqliklar (`imported_by` chuqurlik darajalari bilan).
-  - **Git-xabardor kontekst (`--changed`)**: `git status --porcelain -uall` (yoki toza ishchi daraxtda `HEAD` dagi o'zgarishlar) orqali o'zgargan fayllarga `+2000` (`[Git Changed]`) va ularning 1-pog'ona teskari bog'liqliklariga `+800` (`[Changed Dependent]`) ustuvorlik berish; Git'dan tashqarida ogohlantirish bilan xatosiz davom etish.
-  - `tests/test_v2_part_a.py` qo'shildi va barcha 30 ta test (Phases 1–5 + v2 Part A) muvaffaqiyatli o'tdi.
+- **Phase 1 — Audit, Identity & Foundation (`523c609`)**:
+  - `docs/audit.md` yaratildi.
+  - `context_diet` / `context-diet` kanonik identifikatsiyasi joriy etildi (`src/context_diet/`, `pyproject.toml`, `SKILL.md`, CI), `hydrogen` esa eskirgan moslik (deprecation) aliasi sifatida saqlandi.
+- **Phase 2 — Context Intelligence Core (`c83fe4a`)**:
+  - `src/context_diet/core/` modullashtirildi (`parsers/python.py`, `parsers/typescript.py`, `parsers/rust.py`, `scanner.py`, `symbols.py`, `dependencies.py`, `ranking.py`, `budget.py`, `manifest.py`, `pack.py`, `models.py`).
+  - `--task` vazifaga mos kontekst tanlash, tushuntiriladigan `RankSignal` reytingi, bog'liq fayllar/testlarni kengaytirish, versiyalangan `Manifest` (`2.0`) va xavfsizlik chegaralari (symlink, maxfiy fayllar, binary/katta fayllar) qo'shildi.
+- **Phase 3 — MCP Server & Agent Integrations (`20d8bef`)**:
+  - Ixtiyoriy `stdio` MCP adapter (`src/context_diet/adapters/mcp_server.py`, `pip install "context-diet[mcp]"`) va 6 ta MCP vositasi (`analyze_repository`, `build_context_pack`, `get_symbol_context`, `get_dependencies`, `get_change_impact`, `explain_selection`).
+  - `docs/mcp.md`, yangilangan `SKILL.md` va `tests/test_v2_mcp.py`.
+- **Phase 4 — Benchmarks, Documentation, CI & PR (`2ef3bf4`)**:
+  - `benchmarks/fixtures/` (Django, Next.js, Tauri), `benchmarks/run_benchmarks.py`, `examples/demo.py`.
+  - To'liq `README.md`, `docs/architecture.md`, `docs/benchmarks.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, GitHub issue shablonlari va yangilangan CI.
+- **PR Release Readiness Fix**:
+  - `pyproject.toml` (`setuptools>=68.0`, `wheel`) va `.github/workflows/ci.yml` PEP 517 izolyatsiyalangan wheel yig'ish, toza `venv` o'rnatish hamda alohida `mcp-integration` CI job'iga yangilandi.
+  - `mcp_server.py` `mcp 2.x` (`MCPServer`) va `mcp 1.x` (`FastMCP`) SDK'lari bilan moslashtirildi; haqiqiy `stdio` MCP SDK integratsion testi qo'shildi (`tests/test_v2_mcp.py`).
+  - `--local-cache` standart fayli `.context_diet_cache.json` ga o'tkazildi, mavjud `.hydrogen_cache.json` fayllarni o'zgartirmasdan read-only fallback qo'llab-quvvatlandi.
 
 ## Jarayonda
-- `v2.0.0` Part A o'zgarishlarini commit va `origin main` ga push qilish.
+- To'liq lokal tekshiruvlar va GitHub Actions CI yashil holatga o'tishini tasdiqlash.
 
 ## Keyingi qadamlar
-- `v2.0.0` Part B (masalan, qo'shimcha tillar, hujjatlar yangilanishi va `v2.0.0` relizi).
+- PR ko'rib chiqilishi (`feat/context-diet-2-platform` -> `main`).
+- Ma'qullangandan so'ng Go/SQL parserlari va reliz chop etishni ko'rib chiqish.
 
 ## Muhim qarorlar
-- `PARSER_VERSION` `"5"` ga oshirildi va kesh yozuvlariga `raw_imports` qo'shildi, shu sababli `--deps` va `--changed` ham kesh hitlaridan foydalanadi.
-- v1.0.0 paketlash testlari bilan to'liq moslik uchun `VERSION = "1.0.0"` saqlab qolindi (`v2.0.0` Part B da yakuniy versiya ko'tariladi).
+- Yadroviy dvigatel (`src/context_diet/core/`) 100% Python 3.10+ standart kutubxonasida saqlandi; `mcp` esa ixtiyoriy extra (`[mcp]`) ga ajratildi.
+- `len(text) // 4` hisoblash usuli barcha hujjatlar va manifestlarda aniq *taxminiy baholash* (`chars_div_4`) sifatida ko'rsatildi.
