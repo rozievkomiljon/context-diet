@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run unit, integration, and security tests
+      - name: Run unit, integration, and security tests (core / zero deps)
         run: python -m unittest discover -s tests -v
 
       - name: Standalone CLI smoke checks
@@ -44,7 +44,9 @@ jobs:
 
       - name: Module entrypoint check (Linux/macOS)
         if: runner.os != 'Windows'
-        run: PYTHONPATH=src python -m context_diet --version
+        run: |
+          PYTHONPATH=src python -m context_diet --version
+          PYTHONPATH=src python -m hydrogen --version
 
       - name: Module entrypoint check (Windows)
         if: runner.os == 'Windows'
@@ -52,6 +54,59 @@ jobs:
         run: |
           $env:PYTHONPATH = "src"
           python -m context_diet --version
+          python -m hydrogen --version
 
-      - name: Verify package wheel build
-        run: python -m pip wheel --no-deps --no-build-isolation -w dist_ci_check .
+      - name: Build package wheel (PEP 517 isolated) and inspect contents
+        run: |
+          python -m pip wheel --no-deps -w dist_ci_check .
+          python -c "import glob, zipfile; whls = glob.glob('dist_ci_check/*.whl'); assert len(whls) == 1, whls; zf = zipfile.ZipFile(whls[0]); names = zf.namelist(); assert any(n.startswith('context_diet/') for n in names); assert any(n.startswith('hydrogen/') for n in names); print('Wheel verified:', whls[0], len(names), 'entries')"
+
+      - name: Verify clean venv wheel installation (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          python -m venv .venv_ci_check
+          .venv_ci_check/bin/python -m pip install --no-deps --no-index --find-links dist_ci_check context-diet
+          .venv_ci_check/bin/context-diet --version
+          .venv_ci_check/bin/python -m context_diet --version
+          .venv_ci_check/bin/hydrogen --version
+          rm -rf .venv_ci_check dist_ci_check
+
+      - name: Verify clean venv wheel installation (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv .venv_ci_check
+          .venv_ci_check/Scripts/python.exe -m pip install --no-deps --no-index --find-links dist_ci_check context-diet
+          .venv_ci_check/Scripts/context-diet.exe --version
+          .venv_ci_check/Scripts/python.exe -m context_diet --version
+          .venv_ci_check/Scripts/hydrogen.exe --version
+          Remove-Item -Recurse -Force .venv_ci_check, dist_ci_check
+
+  mcp-integration:
+    name: MCP SDK Integration / ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with optional MCP dependency
+        run: python -m pip install ".[mcp]"
+
+      - name: Verify CLI and live stdio MCP SDK integration tests
+        env:
+          CONTEXT_DIET_REQUIRE_MCP: "1"
+        run: |
+          context-diet --version
+          python -m context_diet --version
+          python -m unittest tests.test_v2_mcp -v
