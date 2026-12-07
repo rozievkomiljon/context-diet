@@ -39,6 +39,7 @@ class TestIncrementalCache(unittest.TestCase):
             self.assertEqual(first.returncode, 0, msg=first.stderr)
             self.assertIn("Cache: 0 hits, 2 misses", first.stderr)
             # Default cache must NOT pollute the target repository
+            self.assertFalse((root / ".context_diet_cache.json").exists())
             self.assertFalse((root / ".hydrogen_cache.json").exists())
             self.assertTrue(cache_file.exists())
 
@@ -89,9 +90,10 @@ class TestIncrementalCache(unittest.TestCase):
             )
             self.assertEqual(r1.returncode, 0, msg=r1.stderr)
             self.assertIn("Cache: 0 hits, 2 misses", r1.stderr)
-            local_cache = root / ".hydrogen_cache.json"
+            local_cache = root / ".context_diet_cache.json"
             self.assertTrue(local_cache.is_file())
-            self.assertNotIn(".hydrogen_cache.json", r1.stdout)
+            self.assertFalse((root / ".hydrogen_cache.json").exists())
+            self.assertNotIn(".context_diet_cache.json", r1.stdout)
 
             # Run 2 with --local-cache: 2 hits
             r2 = subprocess.run(
@@ -127,6 +129,30 @@ class TestIncrementalCache(unittest.TestCase):
             )
             self.assertEqual(r4.returncode, 0, msg=r4.stderr)
             self.assertIn("Cache: 0 hits, 2 misses", r4.stderr)
+
+    def test_legacy_hydrogen_local_cache_preserved_and_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models_path = root / "models.py"
+            models_path.write_text("class Legacy:\n    id: int\n", encoding="utf-8")
+
+            legacy_payload = '{"version":"5","entries":{"models.py":{"skeleton_lines":["class Legacy:","    id: int"],"tags":[],"raw_imports":[],"symbol_locations":[{"name":"Legacy","start_line":1,"end_line":2}],"raw_size":23,"raw_chars":23,"mtime_ns":0,"sha256":"legacy","error_comment":null}}}'
+            legacy_file = root / ".hydrogen_cache.json"
+            legacy_file.write_text(legacy_payload, encoding="utf-8")
+
+            script_path = Path(__file__).resolve().parents[1] / "scripts" / "extract_skeleton.py"
+            proc = subprocess.run(
+                [sys.executable, str(script_path), str(root), "--local-cache", "--stats"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertTrue(legacy_file.is_file())
+            self.assertEqual(legacy_file.read_text(encoding="utf-8"), legacy_payload)
+            self.assertTrue((root / ".context_diet_cache.json").is_file())
+            self.assertNotIn(".hydrogen_cache.json", proc.stdout)
+            self.assertNotIn(".context_diet_cache.json", proc.stdout)
 
 
 class TestMultiFormatOutput(unittest.TestCase):

@@ -1,8 +1,12 @@
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
 .venv/
 venv/
 .pytest_cache/
 .idea/
 .vscode/
 .hydrogen_cache.json
+.context_diet_cache.json

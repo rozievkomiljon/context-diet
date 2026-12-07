@@ -1,4 +1,4 @@
-"""Comprehensive Phase 1 unit tests for Hydrogen skeleton extractor."""
+"""Comprehensive Phase 1 unit tests for Context Diet skeleton extractor."""
 
 from __future__ import annotations
 
@@ -290,6 +290,7 @@ class TestResilienceFilteringAndCLI(unittest.TestCase):
             self.assertIn("Saved:", stderr)
             self.assertIn("%", stderr)
             self.assertNotIn("[Hydrogen]", stdout)
+            self.assertNotIn("[Context Diet]", stdout)
 
     def test_max_files_limit_and_cli_subprocess(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
